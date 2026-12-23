@@ -72,6 +72,32 @@ The image is based on Ubuntu 22.04. A binary built on a system with a newer C
 library does not start in it: build on Ubuntu 22.04, or change the `FROM` line in
 `cpp/Dockerfile` to match your system.
 
+### Downloads on a network share or another drive
+
+Docker keeps downloads on its own disk, usually the system disk. For large files,
+put them on a Windows, Samba, NAS or NFS share, or on another drive:
+
+1. `cp cpp/.env.example cpp/.env && chmod 600 cpp/.env`
+2. In `cpp/.env`, uncomment `COMPOSE_FILE` and one of the three blocks, and fill in
+   the address and sign-in.
+3. Run `cpp/scripts/deploy.sh`. It checks that the share can be written to before it
+   replaces a running server.
+
+The server runs as user and group 999. The SMB settings take care of that. For a
+local folder, run `sudo chown 999:999 /mnt/bigdisk/fetchstation`; on an NFS server,
+allow that user to write. Use a folder inside the drive, not its mount point:
+Docker then refuses to start if the drive is missing, instead of filling the
+system disk.
+
+The database, logs and backups stay in the local volumes, because SQLite is not
+safe on network shares. Keep `download_root` as it is.
+
+If earlier downloads are in the Docker volume, the script stops and prints the
+command that copies them. After a change of the share settings it prints how to
+remove the old connection; the files on the share are kept. Docker stores the SMB
+password in the volume settings, where everyone who may use Docker can read it, so
+use an account that can only reach this share.
+
 ## Updating
 
 Get the new code, then run `cpp/scripts/deploy.sh` again. The script:

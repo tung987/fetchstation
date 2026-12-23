@@ -1,0 +1,19 @@
+# Keeps downloads on a network share or another drive instead of Docker's disk.
+# The database, logs and backups stay in the local volumes.
+# Turn it on in cpp/.env; cpp/.env.example shows the settings.
+services:
+  fetchstation:
+    volumes:
+      - type: volume
+        source: fetchstation_share
+        target: /var/lib/fetchstation/downloads
+        volume:
+          nocopy: true  # Leave the owner and mode of the share as they are
+
+volumes:
+  fetchstation_share:
+    driver: local
+    driver_opts:
+      type: "${FS_SHARE_TYPE:?set it in cpp/.env, see .env.example}"
+      device: "${FS_SHARE:?set it in cpp/.env, see .env.example}"
+      o: "${FS_SHARE_OPTIONS:?set it in cpp/.env, see .env.example}"

@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.1.0
+
+### Added
+
+- Docker: downloads can be kept on an SMB or NFS share or another drive, set in
+  `cpp/.env`. The deploy script checks the share before it replaces the server.
+
 ## 2.0.0
 
 The first public version of FetchStation: a rewrite in C++ of the PHP application

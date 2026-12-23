@@ -33,6 +33,7 @@ and eD2k is download-only. See all [known limits](docs/status.md#known-limits).
 ### Administration
 - Users, RSS feeds, watched folders and server settings.
 - Backups, maintenance, system check, server monitor and transfer logs.
+- Downloads on a NAS, a network share (SMB or NFS) or another drive, with Docker.
 - HTTPS, Argon2id password hashing, sessions and CSRF protection.
 - [Import from TorrentFlux-NG](docs/installation.md#importing-from-torrentflux-ng).
 
@@ -62,6 +63,20 @@ this before others can reach the server.
 The browser warns at the first visit, because the server made its own
 certificate. To use a trusted one, run it behind nginx or without Docker, see
 [Installation](docs/installation.md).
+
+### Store large downloads elsewhere
+
+Docker keeps downloads on the system disk by default. To use a NAS, a network share
+or another drive, copy the example settings and fill in one of the three blocks:
+
+```bash
+cp cpp/.env.example cpp/.env && chmod 600 cpp/.env
+nano cpp/.env          # Uncomment COMPOSE_FILE and one block
+cpp/scripts/deploy.sh
+```
+
+The details, such as folder permissions and moving earlier downloads, are in
+[Downloads on a network share](docs/installation.md#downloads-on-a-network-share-or-another-drive).
 
 ## First steps
 
