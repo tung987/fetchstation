@@ -201,6 +201,14 @@ TEST(TemplateEngine, DashboardTemplateShowsTransfers)
     EXPECT_NE(html.find("/js/sse-client.js"), std::string::npos);
 }
 
+TEST(TemplateEngine, DashboardSaysWhyATransferWaits)
+{
+    const auto html = TemplateEngine::dashboard_template({"t1", "t2"}, {"a", "b"}, {"/downloads", "/downloads"},
+        {"Paused", "Paused"}, "", "", "{}", 0, 0, "", {"Not enough <space>", ""});
+    EXPECT_NE(html.find("<small class=\"wait-reason\">Not enough &lt;space&gt;</small>"), std::string::npos);
+    EXPECT_EQ(html.find("wait-reason", html.find("wait-reason") + 1), std::string::npos);
+}
+
 TEST(TemplateEngine, DashboardControlsAndStatusLights)
 {
     const auto html = TemplateEngine::dashboard_template(
@@ -228,6 +236,8 @@ TEST(StaticAssets, DashboardRefreshAndStatusLightFeatures)
         EXPECT_NE(css.find(cls), std::string::npos);
     EXPECT_NE(js.find("stats.num_seeds"), std::string::npos);
     EXPECT_NE(js.find("updateStatusLight(row"), std::string::npos);
+    EXPECT_NE(js.find("STATUS_AFTER_EVENT[event.type]"), std::string::npos);
+    EXPECT_NE(js.find("showWaitReason(transferId, badge, status)"), std::string::npos);
     EXPECT_NE(js.find("applySeedingVisibility()"), std::string::npos);
     EXPECT_NE(js.find("['finished', 'seeding']"), std::string::npos);
     EXPECT_NE(js.find("localStorage.setItem(showSeedingKey"), std::string::npos);

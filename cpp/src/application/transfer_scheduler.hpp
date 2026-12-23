@@ -15,8 +15,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -32,6 +36,7 @@ struct TransferPolicy
     int max_concurrent{0};     // Zero is unlimited
     tf::domain::TransferLimits default_limits;
     std::string completion_action{"none"};
+    std::int64_t min_free_bytes{0};  // Downloads wait below this much free space; zero is off
 };
 
 // Runs queued transfers on the engine for their source and tracks them until
@@ -56,6 +61,16 @@ public:
           youtube_engine_(youtube_engine),
           ed2k_engine_(ed2k_engine)
     {
+    }
+
+    // Free bytes on the disk that holds a path, or nullopt if unknown.
+    using FreeSpace = std::function<std::optional<std::uint64_t>(const std::filesystem::path&)>;
+    void configure_free_space(FreeSpace probe) { free_space_ = std::move(probe); }
+
+    // Whether a stored transfer waits for disk space, not for its user.
+    static bool waits_for_space(const tf::domain::Transfer& transfer)
+    {
+        return transfer.status == Status::Paused && transfer.error_message.starts_with(kNoSpace);
     }
 
     void configure_logger(TransferLogger& logger) { transfer_logger_ = &logger; }
@@ -118,8 +133,9 @@ public:
         });
         for (auto& transfer : transfers)
         {
-            if (transfer.status == Status::Running || transfer.status == Status::Queued)
+            if (transfer.status == Status::Running || transfer.status == Status::Queued || waits_for_space(transfer))
             {
+                if (waits_for_space(transfer)) transfer.error_message.clear();
                 transfer.status = Status::Queued;
                 transfer_manager_.save_transfer(transfer);
                 queue_manager_.remove(transfer.id);
@@ -146,6 +162,11 @@ public:
         // The queued copy may be out of date.
         const auto stored = transfer_manager_.find_by_id(queued->id);
         const auto transfer = stored.value_or(*queued);
+        if (low_on_space(transfer.destination))
+        {
+            hold(transfer.id);
+            return false;
+        }
 
         auto* engine = engine_for(transfer.source);
         if (!engine)
@@ -179,6 +200,7 @@ public:
     bool pause(const std::string& id)
     {
         std::lock_guard lock(mutex_);
+        if (unhold(id)) return true;  // Already stopped; now it stays that way
         const auto it = active_transfers_.find(id);
         if (it == active_transfers_.end())
         {
@@ -200,6 +222,12 @@ public:
     bool resume(const std::string& id)
     {
         std::lock_guard lock(mutex_);
+        if (is_held(id))
+        {
+            const auto held = transfer_manager_.find_by_id(id);
+            if (held && low_on_space(held->destination)) return true;  // Continues by itself later
+            unhold(id);
+        }
         const auto it = active_transfers_.find(id);
         if (it != active_transfers_.end())
         {
@@ -234,6 +262,7 @@ public:
         if (const auto stats = engine->stats(id)) persist_total_bytes(id, stats->total_bytes);
         engine->cancel(id);
         active_transfers_.erase(it);
+        std::erase(held_, id);
         record_failure(id, "Cancelled");
         return true;
     }
@@ -242,7 +271,7 @@ public:
     bool dequeue(const std::string& id)
     {
         std::lock_guard lock(mutex_);
-        if (active_transfers_.contains(id)) return pause(id);
+        if (active_transfers_.contains(id) || is_held(id)) return pause(id);
         if (!queue_manager_.remove(id)) return false;
         transfer_manager_.update_status(id, Status::Paused);
         return true;
@@ -256,6 +285,7 @@ public:
         std::lock_guard lock(mutex_);
         auto transfer = transfer_manager_.find_by_id(id);
         if (!transfer) return false;
+        std::erase(held_, id);
         active_transfers_.erase(id);
         if (auto* engine = engine_for(transfer->source)) engine->forget(*transfer);
         queue_manager_.remove(id);
@@ -313,6 +343,7 @@ public:
     {
         std::lock_guard lock(mutex_);
         queue_manager_.remove(id);
+        std::erase(held_, id);
         active_transfers_.erase(id);
         logged_milestones_.erase(id);
         const auto transfer = transfer_manager_.find_by_id(id);
@@ -355,6 +386,7 @@ public:
         }
 
         collect_results();
+        watch_free_space();
         dispatch_all();
     }
 
@@ -404,6 +436,106 @@ public:
 
 private:
     using Status = tf::domain::TransferStatus;
+
+    // Starts the reason of every waiting transfer. It is stored with the
+    // transfer, so that it also continues after a restart of the server.
+    static constexpr const char* kNoSpace = "Not enough free disk space";
+
+    static std::optional<std::uint64_t> disk_free_space(const std::filesystem::path& path)
+    {
+        // The folder of a new transfer may not exist yet.
+        std::error_code error;
+        for (auto folder = std::filesystem::absolute(path, error); !error; folder = folder.parent_path())
+        {
+            if (std::filesystem::exists(folder, error) && !error)
+            {
+                const auto space = std::filesystem::space(folder, error);
+                return error ? std::nullopt : std::optional<std::uint64_t>(space.available);
+            }
+            if (folder == folder.parent_path()) break;
+        }
+        return std::nullopt;
+    }
+
+    // To continue takes a little more space than to stop, so that transfers do
+    // not stop and start all the time.
+    bool low_on_space(const std::string& destination, bool to_continue = false) const
+    {
+        if (policy_.min_free_bytes <= 0) return false;
+        const auto wanted = static_cast<std::uint64_t>(policy_.min_free_bytes);
+        const auto available = free_space_(destination);
+        return available && *available < wanted + (to_continue ? wanted / 10 : 0);
+    }
+
+    bool is_held(const std::string& id) const { return std::find(held_.begin(), held_.end(), id) != held_.end(); }
+
+    void hold(const std::string& id)
+    {
+        auto transfer = transfer_manager_.find_by_id(id);
+        if (!transfer) return;
+        constexpr std::int64_t gigabyte = 1024 * 1024 * 1024;
+        transfer->status = Status::Paused;
+        transfer->error_message = std::string(kNoSpace) + ": less than " +
+            (policy_.min_free_bytes >= gigabyte ? std::to_string(policy_.min_free_bytes / gigabyte) + " GB"
+                                                : std::to_string(policy_.min_free_bytes) + " bytes") +
+            " left. Continues by itself when there is more.";
+        transfer_manager_.save_transfer(*transfer);
+        if (!is_held(id)) held_.push_back(id);
+        if (transfer_logger_) transfer_logger_->append(id, "Paused: " + transfer->error_message);
+        event_bus_.publish({id, tf::domain::TransferEventType::Paused, std::chrono::system_clock::now()});
+    }
+
+    // Forget that a transfer waits for space. It is paused like any other then.
+    bool unhold(const std::string& id)
+    {
+        if (!std::erase(held_, id)) return false;
+        auto transfer = transfer_manager_.find_by_id(id);
+        if (!transfer || !waits_for_space(*transfer)) return false;
+        transfer->error_message.clear();
+        transfer_manager_.save_transfer(*transfer);
+        return true;
+    }
+
+    // Stop downloads before the disk is full, and continue them once there is
+    // space again. Seeding writes nothing and goes on.
+    void watch_free_space()
+    {
+        std::map<std::string, bool> low;  // Many transfers share a folder
+        for (const auto& [id, engine] : active_transfers_)
+        {
+            if (policy_.min_free_bytes <= 0) break;
+            if (engine->status(id) != Status::Running || is_seeding(id)) continue;
+            const auto transfer = transfer_manager_.find_by_id(id);
+            if (!transfer) continue;
+            auto known = low.find(transfer->destination);
+            if (known == low.end()) known = low.emplace(transfer->destination, low_on_space(transfer->destination)).first;
+            if (!known->second) continue;
+            engine->pause(id);
+            if (engine->status(id) == Status::Paused) hold(id);
+        }
+
+        for (const auto& id : std::vector<std::string>(held_))
+        {
+            auto transfer = transfer_manager_.find_by_id(id);
+            if (!transfer || !waits_for_space(*transfer)) { std::erase(held_, id); continue; }
+            if (low_on_space(transfer->destination, true)) continue;
+            const auto active = active_transfers_.find(id);
+            if (active != active_transfers_.end() && !has_free_slot()) continue;
+            unhold(id);
+            if (transfer_logger_) transfer_logger_->append(id, "Enough disk space again");
+            if (active != active_transfers_.end())
+            {
+                active->second->resume(id);
+                transfer_manager_.update_status(id, Status::Running);
+                continue;
+            }
+            transfer->error_message.clear();
+            transfer->status = Status::Queued;
+            transfer_manager_.save_transfer(*transfer);
+            queue_manager_.enqueue(*transfer);
+            event_bus_.publish({id, tf::domain::TransferEventType::Queued, std::chrono::system_clock::now()});
+        }
+    }
 
     TransferEngine* engine_for(const std::string& source) const
     {
@@ -595,6 +727,8 @@ private:
     StatsRepository* stats_repository_{};
     TransferSettingsRepository* settings_repository_{};
     TransferPolicy policy_;
+    FreeSpace free_space_{disk_free_space};
+    std::vector<std::string> held_;  // Waiting for disk space, in the order they stopped
     int activity_retention_days_{90};
     int stats_interval_{300};
     int stats_retention_days_{90};

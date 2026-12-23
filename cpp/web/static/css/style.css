@@ -403,6 +403,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
 .table-wrapper { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: var(--tf-radius-md); }
 .transfer-name { max-width: 400px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #dashboard-transfers .transfer-name, #dashboard-transfers .transfer-actions { white-space: nowrap; }
+.wait-reason { display: block; min-width: 180px; max-width: 260px; margin-top: 4px; white-space: normal; opacity: .8; }
 .transfer-name a { color: var(--tf-accent); font-weight: 500; }
 .transfer-name a:hover { color: var(--tf-accent-hover); text-decoration: underline; }
 .transfer-actions .btn + .btn { margin-left: 0.35rem; }

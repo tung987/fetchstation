@@ -353,6 +353,7 @@ int main(int argc, char* argv[])
         policy.queue_enabled = control["queue_enabled"].asBool();
         policy.max_concurrent = server["max_concurrent_transfers"].asInt();
         policy.completion_action = control["completion_action"].asString();
+        policy.min_free_bytes = std::int64_t{server["min_free_space_gb"].asInt()} * 1024 * 1024 * 1024;
         policy.default_limits.max_upload_rate = transfer["default_max_upload_rate"].asInt();
         policy.default_limits.max_download_rate = transfer["default_max_download_rate"].asInt();
         policy.default_limits.max_connections = transfer["default_max_connections"].asInt();

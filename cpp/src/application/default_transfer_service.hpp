@@ -73,7 +73,8 @@ public:
         for (auto transfer : transfer_repository_.list())
         {
             if (transfer.status != tf::domain::TransferStatus::Running &&
-                transfer.status != tf::domain::TransferStatus::Queued) continue;
+                transfer.status != tf::domain::TransferStatus::Queued &&
+                !TransferScheduler::waits_for_space(transfer)) continue;
             if (confine_stored(transfer)) continue;
             transfer.status = tf::domain::TransferStatus::Failed;
             transfer.error_message = "Destination is outside the download folder";

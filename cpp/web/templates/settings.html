@@ -47,6 +47,7 @@ const SECTIONS = {
     download_root: {label: 'Download folder', help: 'Everything is saved inside this folder.', restart: true},
     temp_dir: {label: 'Temporary folder', help: 'Holds uploads while they arrive.', restart: true},
     max_concurrent_transfers: {label: 'Transfers at the same time', help: 'More are queued. 0 means no limit.'},
+    min_free_space_gb: {label: 'Keep free on the disk', unit: 'GB', help: 'Downloads pause below this and continue by themselves when there is more space. 0 turns this off.'},
     poll_interval_ms: {label: 'Check transfers every', unit: 'ms', help: 'From 100 to 60000. Lower reacts faster but works harder.', min: 100, max: 60000},
     monitor_update_interval: {label: 'Refresh the monitor every', unit: 'seconds', min: 1, restart: true}}},
   transfer: {icon: '⬇️', title: 'Transfers', text: 'Used for each new transfer unless it has its own settings.', fields: {

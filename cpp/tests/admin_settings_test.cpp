@@ -40,6 +40,7 @@ TEST(AdminSettings, SettingsCategoriesHaveDefaults)
 
     EXPECT_EQ(settings.get("server")["download_root"].asString(), "/configured");
     EXPECT_EQ(settings.get("server")["poll_interval_ms"].asInt(), 750);
+    EXPECT_EQ(settings.get("server")["min_free_space_gb"].asInt(), 5);
     EXPECT_EQ(settings.get("transfer")["default_destination"].asString(), "/configured");
 }
 

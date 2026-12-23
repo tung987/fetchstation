@@ -2,6 +2,23 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.2.0
+
+### Added
+
+- Downloads pause before the disk is full and continue by themselves when there is
+  space again. The limit is 5 GB; change it under **Settings > Server > Keep free on
+  the disk**, or turn it off with 0. Seeding goes on.
+- Repeated wrong passwords must wait: 5 seconds after the fifth, then twice as long
+  each time, up to 5 minutes.
+
+### Fixed
+
+- The system check writes a test file instead of looking at the permissions, so it
+  notices folders and shares that only others may write to. It also reports a
+  download folder with less free space than the limit.
+- The transfer list shows the right status after a live update, not a number.
+
 ## 2.1.0
 
 ### Added

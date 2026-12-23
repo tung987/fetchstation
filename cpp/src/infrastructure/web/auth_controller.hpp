@@ -5,7 +5,13 @@
 
 #include "../../application/authentication_service.hpp"
 #include "../../application/activity_logger.hpp"
+#include "../../application/login_limiter.hpp"
 #include "../../domain/user.hpp"
+
+#include <arpa/inet.h>
+#include <algorithm>
+#include <cstdint>
+#include <string>
 
 namespace tf::infrastructure::web
 {
@@ -40,6 +46,18 @@ public:
         const std::string username = (*body)["username"].asString();
         const std::string password = (*body)["password"].asString();
 
+        const auto address = limiter_address(request->peerAddr().toIp());
+        if (const auto wait = limiter_.attempt(address, username); wait.count() > 0)
+        {
+            Json::Value error;
+            error["error"] = "Too many failed attempts. Try again in " + std::to_string(wait.count()) +
+                (wait.count() == 1 ? " second" : " seconds");
+            auto response = SharedControllerBase::create_json_response(error, drogon::k429TooManyRequests);
+            response->addHeader("Retry-After", std::to_string(wait.count()));
+            callback(response);
+            return;
+        }
+
         auto session = auth_service_.login(username, password);
         if (!session.has_value())
         {
@@ -48,6 +66,8 @@ public:
             callback(SharedControllerBase::create_json_response(error));
             return;
         }
+
+        limiter_.succeeded(address, username);
 
         // Derive CSRF nonce from session ID (checked by SecurityGate)
         std::string csrf_nonce = derive_csrf_nonce(session->id);
@@ -80,6 +100,17 @@ public:
         if (activity_logger_)
             activity_logger_->log(session->user_id, "auth.login", username, request->peerAddr().toIp());
         callback(response);
+    }
+
+    // One IPv6 connection usually has a whole /64 network of addresses.
+    static std::string limiter_address(const std::string& ip)
+    {
+        in6_addr address{};
+        if (::inet_pton(AF_INET6, ip.c_str(), &address) != 1 || IN6_IS_ADDR_V4MAPPED(&address)) return ip;
+        std::fill(address.s6_addr + 8, address.s6_addr + 16, std::uint8_t{0});
+        char text[INET6_ADDRSTRLEN]{};
+        ::inet_ntop(AF_INET6, &address, text, sizeof text);
+        return std::string(text) + "/64";
     }
 
     void logout(
@@ -122,6 +153,7 @@ public:
 private:
     tf::application::AuthenticationService& auth_service_;
     tf::application::ActivityLogger* activity_logger_{};
+    tf::application::LoginLimiter limiter_;
 };
 
 } // namespace tf::infrastructure::web

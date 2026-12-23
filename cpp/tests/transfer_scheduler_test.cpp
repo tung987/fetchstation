@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 #include "application/transfer_scheduler.hpp"
 #include "application/default_transfer_manager.hpp"
@@ -952,4 +953,225 @@ TEST(TransferSource, IsClassifiedByWhatItPointsTo)
     EXPECT_EQ(as_torrent_source("https://x.org/a.torrent"), "https://x.org/a.torrent");
     EXPECT_FALSE(is_remote_source("/etc/passwd"));
     EXPECT_FALSE(is_remote_source("file:///etc/passwd"));
+}
+
+namespace
+{
+
+// A scheduler on a disk whose free space the test sets.
+class FreeSpaceTest : public ::testing::Test
+{
+protected:
+    static constexpr std::int64_t kGigabyte = 1024 * 1024 * 1024;
+
+    void SetUp() override
+    {
+        setup(scheduler);
+    }
+
+    void setup(TransferScheduler& target, int max_concurrent = 0)
+    {
+        target.configure_free_space([this](const std::filesystem::path& path) { return space(path); });
+        TransferPolicy policy;
+        policy.min_free_bytes = 5 * kGigabyte;
+        policy.max_concurrent = max_concurrent;
+        target.configure_policy(policy);
+    }
+
+    std::optional<std::uint64_t> space(const std::filesystem::path& path)
+    {
+        if (path == "/other") return 100 * kGigabyte;
+        return free_bytes;
+    }
+
+    void add(const std::string& id, const std::string& destination = "/downloads",
+             const std::string& source = "https://example.com/file.bin")
+    {
+        Transfer transfer;
+        transfer.id = id;
+        transfer.source = source;
+        transfer.destination = destination;
+        manager.enqueue(transfer);
+    }
+
+    TransferStatus status(const std::string& id) { return manager.find_by_id(id)->status; }
+    std::string reason(const std::string& id) { return manager.find_by_id(id)->error_message; }
+
+    std::optional<std::uint64_t> free_bytes{20 * kGigabyte};
+    InMemoryEventBus bus;
+    MockFetcherEngine fetcher{bus};
+    MockBitTorrentEngine torrents{bus};
+    tf::infrastructure::persistence::SqliteDatabase db{":memory:"};
+    struct Schema { explicit Schema(tf::infrastructure::persistence::SqliteDatabase& d) { tf::infrastructure::persistence::SchemaManager::initialize(d); } } schema{db};
+    tf::infrastructure::persistence::SqliteTransferRepository repo{db};
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager{repo, queue, bus};
+    TransferScheduler scheduler{queue, manager, bus, &torrents, &fetcher, nullptr, nullptr};
+};
+
+} // namespace
+
+TEST_F(FreeSpaceTest, PausesRunningDownloadsAndContinuesThem)
+{
+    add("a");
+    add("b", "/downloads", "magnet:?xt=urn:btih:abc");
+    scheduler.poll();
+    EXPECT_EQ(status("a"), TransferStatus::Running);
+
+    free_bytes = 5 * kGigabyte - 1;
+    scheduler.poll();
+    for (const auto* id : {"a", "b"})
+    {
+        EXPECT_EQ(status(id), TransferStatus::Paused) << id;
+        EXPECT_NE(reason(id).find("Not enough free disk space: less than 5 GB left"), std::string::npos) << reason(id);
+        EXPECT_TRUE(TransferScheduler::waits_for_space(*manager.find_by_id(id)));
+    }
+    EXPECT_EQ(fetcher.status("a"), TransferStatus::Paused);
+
+    // Slightly above the limit is not enough yet, or it would stop at once.
+    free_bytes = 5 * kGigabyte + 1;
+    scheduler.poll();
+    EXPECT_EQ(status("a"), TransferStatus::Paused);
+
+    free_bytes = 6 * kGigabyte;
+    scheduler.poll();
+    for (const auto* id : {"a", "b"})
+    {
+        EXPECT_EQ(status(id), TransferStatus::Running) << id;
+        EXPECT_EQ(reason(id), "") << id;
+    }
+    EXPECT_EQ(fetcher.status("a"), TransferStatus::Running);
+}
+
+TEST_F(FreeSpaceTest, NewDownloadsWaitAndOtherDisksGoOn)
+{
+    free_bytes = kGigabyte;
+    add("full");
+    add("fine", "/other");
+    EXPECT_EQ(scheduler.dispatch_all(), 1);
+    EXPECT_EQ(status("full"), TransferStatus::Paused);
+    EXPECT_FALSE(fetcher.status("full").has_value()) << "must not start";
+    EXPECT_EQ(status("fine"), TransferStatus::Running);
+
+    // Asking for it does not start it, but it still waits for space.
+    EXPECT_TRUE(scheduler.resume("full"));
+    EXPECT_EQ(status("full"), TransferStatus::Paused);
+    free_bytes = 20 * kGigabyte;
+    scheduler.poll();
+    EXPECT_EQ(status("full"), TransferStatus::Running);
+}
+
+TEST_F(FreeSpaceTest, LeavesTransfersPausedByTheirUserAlone)
+{
+    add("user");
+    add("both");
+    scheduler.poll();
+    ASSERT_TRUE(scheduler.pause("user"));
+    free_bytes = 0;
+    scheduler.poll();
+    EXPECT_EQ(reason("user"), "");
+    ASSERT_TRUE(scheduler.pause("both"));  // While it waits for space
+    EXPECT_EQ(reason("both"), "");
+
+    free_bytes = 20 * kGigabyte;
+    scheduler.poll();
+    EXPECT_EQ(status("user"), TransferStatus::Paused);
+    EXPECT_EQ(status("both"), TransferStatus::Paused);
+    EXPECT_TRUE(scheduler.resume("both"));
+    EXPECT_EQ(status("both"), TransferStatus::Running);
+}
+
+TEST_F(FreeSpaceTest, CancelledAndRemovedTransfersDoNotComeBack)
+{
+    add("cancelled");
+    add("removed");
+    scheduler.poll();
+    free_bytes = 0;
+    scheduler.poll();
+    ASSERT_TRUE(scheduler.cancel("cancelled"));
+    scheduler.remove_transfer("removed");
+    manager.delete_transfer("removed");
+    free_bytes = 20 * kGigabyte;
+    scheduler.poll();
+    EXPECT_EQ(status("cancelled"), TransferStatus::Failed);
+    EXPECT_FALSE(manager.find_by_id("removed").has_value());
+}
+
+TEST_F(FreeSpaceTest, ContinuesAfterARestartOfTheServer)
+{
+    add("a");
+    scheduler.poll();
+    free_bytes = 0;
+    scheduler.poll();
+    ASSERT_EQ(status("a"), TransferStatus::Paused);
+
+    InMemoryQueueManager new_queue;
+    DefaultTransferManager new_manager(repo, new_queue, bus);
+    MockFetcherEngine new_fetcher(bus);
+    TransferScheduler restarted(new_queue, new_manager, bus, nullptr, &new_fetcher, nullptr, nullptr);
+    setup(restarted);
+    restarted.restore();
+    restarted.poll();
+    EXPECT_EQ(status("a"), TransferStatus::Paused);  // Still no space
+    EXPECT_NE(reason("a"), "");
+    free_bytes = 20 * kGigabyte;
+    restarted.poll();
+    EXPECT_EQ(status("a"), TransferStatus::Running);
+    EXPECT_EQ(reason("a"), "");
+}
+
+TEST_F(FreeSpaceTest, CanBeTurnedOffAndIgnoresAnUnknownDisk)
+{
+    free_bytes = std::nullopt;
+    add("a");
+    scheduler.poll();
+    EXPECT_EQ(status("a"), TransferStatus::Running);
+
+    free_bytes = 0;
+    scheduler.poll();
+    EXPECT_EQ(status("a"), TransferStatus::Paused);
+    scheduler.configure_policy({});  // Zero turns it off
+    scheduler.poll();
+    EXPECT_EQ(status("a"), TransferStatus::Running);
+}
+
+TEST_F(FreeSpaceTest, KeepsToTheNumberOfTransfersAtTheSameTime)
+{
+    setup(scheduler, 1);
+    add("first");
+    scheduler.poll();
+    free_bytes = 0;
+    scheduler.poll();
+    add("elsewhere", "/other");
+    scheduler.poll();
+    EXPECT_EQ(status("elsewhere"), TransferStatus::Running);
+    free_bytes = 20 * kGigabyte;
+    scheduler.poll();
+    EXPECT_EQ(status("first"), TransferStatus::Paused);  // The only slot is taken
+    ASSERT_TRUE(scheduler.cancel("elsewhere"));
+    scheduler.poll();
+    EXPECT_EQ(status("first"), TransferStatus::Running);
+}
+
+TEST(TransferScheduler, MeasuresFreeSpaceOfAFolderThatDoesNotExistYet)
+{
+    InMemoryEventBus bus;
+    MockFetcherEngine fetcher(bus);
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+    TransferScheduler scheduler(queue, manager, bus, nullptr, &fetcher, nullptr, nullptr);
+    TransferPolicy policy;
+    policy.min_free_bytes = std::numeric_limits<std::int64_t>::max() / 2;  // More than any disk has
+    scheduler.configure_policy(policy);
+
+    Transfer transfer;
+    transfer.id = "real";
+    transfer.source = "https://example.com/file.bin";
+    transfer.destination = (std::filesystem::temp_directory_path() / "fs-not-there" / "deeper").string();
+    manager.enqueue(transfer);
+    scheduler.poll();
+    EXPECT_TRUE(TransferScheduler::waits_for_space(*manager.find_by_id("real")));
 }

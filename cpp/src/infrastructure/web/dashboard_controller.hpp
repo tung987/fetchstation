@@ -53,6 +53,7 @@ public:
         std::vector<std::string> sources;
         std::vector<std::string> destinations;
         std::vector<std::string> statuses;
+        std::vector<std::string> reasons;
 
         int completed = 0, failed = 0;  // Listed in the history instead
         for (const auto& transfer : transfers)
@@ -63,6 +64,7 @@ public:
             sources.push_back(SharedControllerBase::display_name(transfer.source));
             destinations.push_back(transfer.destination);
             statuses.push_back(SharedControllerBase::status_to_string(transfer.status));
+            reasons.push_back(tf::application::TransferScheduler::waits_for_space(transfer) ? transfer.error_message : "");
         }
 
         Json::Value stats_json(Json::objectValue);
@@ -105,7 +107,7 @@ public:
         }
 
         const std::string html = TemplateEngine::dashboard_template(
-            transfer_ids, sources, destinations, statuses, username, csrf_token, stats_data, completed, failed, links_html);
+            transfer_ids, sources, destinations, statuses, username, csrf_token, stats_data, completed, failed, links_html, reasons);
 
         // Use shared controller base response creation function
         auto response = SharedControllerBase::create_response(html);

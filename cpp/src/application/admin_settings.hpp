@@ -29,6 +29,7 @@ public:
             value["download_root"] = config.download_root;
             value["temp_dir"] = config.upload_dir + "/tmp";
             value["max_concurrent_transfers"] = 5;
+            value["min_free_space_gb"] = 5;
             value["poll_interval_ms"] = config.poll_interval_ms;
             value["monitor_update_interval"] = 5;
         }

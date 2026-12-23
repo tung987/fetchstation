@@ -342,6 +342,12 @@ async function transferControl(transferId, action) {
     }
 }
 
+// The status in an event is a number and can be from just before the change.
+const STATUS_AFTER_EVENT = {
+    Created: 'queued', Queued: 'queued', Started: 'running', Resumed: 'running',
+    Paused: 'paused', Completed: 'completed', Failed: 'failed'
+};
+
 function updateTransferRow(transferId, newStatus) {
     const row = Array.from(document.querySelectorAll('tr[data-transfer-id]'))
         .find(element => element.dataset.transferId === String(transferId));
@@ -354,6 +360,7 @@ function updateTransferRow(transferId, newStatus) {
         badge.className = `status-badge status-${status}`;
         updateStatusLight(row, row.dataset.numSeeds ?? 0);
         applySeedingVisibility();
+        showWaitReason(transferId, badge, status);
     }
 
     const actions = row.querySelector('.transfer-actions');
@@ -396,6 +403,24 @@ function updateTransferRow(transferId, newStatus) {
         actions.appendChild(deleteButton);
     }
     updateStatsBar();
+}
+
+// A transfer that waits for disk space says so below its status.
+async function showWaitReason(transferId, badge, status) {
+    const cell = badge.parentElement;
+    cell.querySelector('.wait-reason')?.remove();
+    if (status !== 'paused') return;
+    try {
+        const response = await fetch(`/api/transfers/${encodeURIComponent(transferId)}`);
+        if (!response.ok) return;
+        const transfer = await response.json();
+        const isPaused = badge.textContent.trim().toLowerCase() === 'paused';
+        if (!transfer.error_message || !isPaused || cell.querySelector('.wait-reason')) return;
+        const reason = document.createElement('small');
+        reason.className = 'wait-reason';
+        reason.textContent = transfer.error_message;
+        cell.append(reason);
+    } catch (error) { console.warn('Reason unavailable', error); }
 }
 
 function updateStatsBar() {
@@ -1129,7 +1154,7 @@ document.addEventListener('DOMContentLoaded', () => {
     stream.subscribe(event => {
         if (event.transfer_id != null) {
             if (event.type === 'ProgressUpdated') refreshDashboardStats(event.transfer_id);
-            else updateTransferRow(event.transfer_id, event.status || event.type);
+            else updateTransferRow(event.transfer_id, STATUS_AFTER_EVENT[event.type] || event.type);
             const detail = document.getElementById('transfer-detail');
             if (detail && detail.dataset.transferId === String(event.transfer_id) &&
                 document.getElementById('hosts')?.classList.contains('active')) {

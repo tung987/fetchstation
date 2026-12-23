@@ -3,6 +3,7 @@
 #include <chrono>
 #include <drogon/HttpController.h>
 #include "shared_controller_base.hpp"
+#include "../directory_check.hpp"
 #include "../linux_process_collector.hpp"
 #include "../../application/admin_settings.hpp"
 #include <signal.h>
@@ -226,7 +227,9 @@ public:
         add("libtorrent", LIBTORRENT_VERSION_MAJOR >= 1,
             std::to_string(LIBTORRENT_VERSION_MAJOR) + "." + std::to_string(LIBTORRENT_VERSION_MINOR));
         add("libcurl", LIBCURL_VERSION_MAJOR >= 7, LIBCURL_VERSION);
-        check_directory(add, "Download directory", download_directory_);
+        // Downloads wait below this much free space.
+        const auto wanted = settings_ ? std::uint64_t(settings_->get("server")["min_free_space_gb"].asInt()) << 30 : 0;
+        check_directory(add, "Download directory", download_directory_, wanted);
         check_directory(add, "Temporary directory", temporary_directory_);
         check_directory(add, "Log directory", log_directory_);
         callback(SharedControllerBase::create_json_response(result));
@@ -264,22 +267,13 @@ private:
 
     template<typename Add>
     static void check_directory(Add& add, const std::string& name,
-                                const std::filesystem::path& directory)
+                                const std::filesystem::path& directory, std::uint64_t wanted_space = 0)
     {
+        const auto problem = tf::infrastructure::write_problem(directory);
+        add(name + " writable", problem.empty(), directory.string() + (problem.empty() ? "" : ": " + problem));
         std::error_code ec;
-        const bool exists = std::filesystem::is_directory(directory, ec);
-        bool writable = false;
-        if (exists)
-        {
-            const auto permissions = std::filesystem::status(directory, ec).permissions();
-            const auto mask = std::filesystem::perms::owner_write |
-                              std::filesystem::perms::group_write |
-                              std::filesystem::perms::others_write;
-            writable = !ec && (permissions & mask) != std::filesystem::perms::none;
-        }
-        add(name + " writable", exists && writable, directory.string());
         const auto space = std::filesystem::space(directory, ec);
-        add(name + " disk space", !ec && space.available > 0,
+        add(name + " disk space", !ec && space.available > 0 && space.available >= wanted_space,
             ec ? "Unavailable" : std::to_string(space.available) + " bytes available");
     }
 };

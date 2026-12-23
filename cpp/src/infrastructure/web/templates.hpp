@@ -92,7 +92,8 @@ public:
         const std::string& stats_data = "{}",
         int finished_completed = 0,  // Finished transfers that are not in the table
         int finished_failed = 0,
-        const std::string& page_end = "")
+        const std::string& page_end = "",
+        const std::vector<std::string>& reasons = {})  // Why transfers wait, if they do
     {
         int active = 0, queued = 0, paused = 0, completed = finished_completed, failed = finished_failed;
         Json::Value data;
@@ -108,6 +109,7 @@ public:
             else if (status == "failed") ++failed;
             transfer["id"] = transfer_ids[i];
             transfer["name"] = sources[i].size() > 60 ? sources[i].substr(0, 57) + "..." : sources[i];
+            if (i < reasons.size()) transfer["reason"] = reasons[i];
             data["transfers"].append(transfer);
         }
         data["active"] = active;

@@ -14,6 +14,9 @@ Successful login returns `session_id` and `csrf_token` as JSON and sets
 the session cookie. Every POST, PUT and DELETE request except login must
 include the CSRF token in the `X-FS-CSRF` header.
 
+After repeated wrong passwords, login answers 429 with a `Retry-After` header
+in seconds and does not check the password.
+
 Without a session, API routes answer 401 and pages redirect to `/login`. A
 missing CSRF token or missing admin rights give 403. Errors are JSON:
 `{"error": "the reason"}`.

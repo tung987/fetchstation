@@ -283,6 +283,13 @@ Admin settings are stored in SQLite and override the file. They take effect at
 once, except the download root, temporary directory and polling interval, which
 need a restart.
 
+### Free disk space
+
+Downloads pause when less than 5 GB are free on the disk of their folder, and new
+ones wait. The transfer list shows the reason. They continue by themselves when there
+is a tenth more than the limit. Change the limit under **Settings > Server**; 0 turns
+it off. Transfers that a user paused stay paused, and seeding goes on.
+
 ### RSS feeds
 
 No feeds are set up at first. Add them under **Administration > RSS feeds** or

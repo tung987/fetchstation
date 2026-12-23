@@ -715,6 +715,53 @@ TEST_F(WebIntegrationTest, AdminProtocolsEndpoint)
     EXPECT_TRUE(root.isMember("protocols"));
 }
 
+TEST_F(WebIntegrationTest, RepeatedWrongPasswordsMustWait)
+{
+    const std::string wrong = R"({"username":"guessed","password":"wrong"})";
+    for (int i = 0; i < 5; ++i)
+    {
+        const auto response = http_post("/api/auth/login", wrong);
+        EXPECT_NE(response.status_code, 429) << i;
+        EXPECT_NE(response.body.find("authentication failed"), std::string::npos) << response.body;
+    }
+    const auto blocked = http_post("/api/auth/login", wrong);
+    EXPECT_EQ(blocked.status_code, 429);
+    EXPECT_NE(blocked.body.find("Too many failed attempts. Try again in "), std::string::npos) << blocked.body;
+
+    // Others can still sign in from the same address.
+    const auto admin = http_post("/api/auth/login", R"({"username":"admin","password":"secret"})");
+    EXPECT_NE(admin.body.find("session_id"), std::string::npos) << admin.body;
+}
+
+TEST_F(WebIntegrationTest, SystemCheckNamesFoldersItCannotWrite)
+{
+    const auto response = http_get("/api/admin/check", fixture_->session_cookie);
+    ASSERT_EQ(response.status_code, 200);
+    Json::Value root;
+    std::istringstream stream(response.body);
+    ASSERT_TRUE(Json::parseFromStream(Json::CharReaderBuilder(), stream, &root, nullptr));
+    int found = 0;
+    for (const auto& check : root["checks"])
+    {
+        if (check["name"] == "Temporary directory writable") { ++found; EXPECT_TRUE(check["passed"].asBool()); }
+        if (check["name"] == "Download directory writable" && !std::filesystem::exists("/downloads"))
+        {
+            ++found;
+            EXPECT_FALSE(check["passed"].asBool());
+            EXPECT_NE(check["detail"].asString().find("/downloads: "), std::string::npos) << check["detail"].asString();
+        }
+    }
+    EXPECT_GE(found, 1);
+}
+
+TEST(LoginAddress, GroupsIpv6AddressesOfOneConnection)
+{
+    using tf::infrastructure::web::AuthController;
+    EXPECT_EQ(AuthController::limiter_address("192.0.2.7"), "192.0.2.7");
+    EXPECT_EQ(AuthController::limiter_address("2001:db8:1:2:aaaa::1"), AuthController::limiter_address("2001:db8:1:2:bbbb::9"));
+    EXPECT_NE(AuthController::limiter_address("2001:db8:1:2::1"), AuthController::limiter_address("2001:db8:1:3::1"));
+}
+
 TEST_F(WebIntegrationTest, LogoutClearsSession)
 {
     // Login fresh to get a new session

@@ -1,9 +1,10 @@
 # Project status
 
-Current version: 2.1.0, see the [changelog](../CHANGELOG.md). `project(... VERSION ...)`
+Current version: 2.2.0, see the [changelog](../CHANGELOG.md). `project(... VERSION ...)`
 in `cpp/CMakeLists.txt` sets it for the whole program.
 
-Last assessed on 2026-12-23. All 262 C++ tests and 199 browser checks pass.
+Last assessed on 2026-12-23. All 282 C++ tests and the 145 checks of
+`browser_e2e.py` pass. `browser_engine_test.py` was last run for 2.0.0.
 The engines were also checked live: HTTP redirects, resume and crash recovery,
 BitTorrent between two servers, a short YouTube video, and eD2k against
 aMule 2.3.3.
@@ -33,7 +34,9 @@ aMule 2.3.3.
   share files. ADR-0001 planned a vendored aMule instead.
 - **Migration** cannot recover links that the old database never stored.
 - **Usenet** is not supported.
-- **Login** has no rate limit. A new database starts with **admin / admin**, and
+- **Login** slows down repeated wrong passwords per address: after 5 for one user
+  name or 20 in all. Behind a reverse proxy all visitors share its address, so
+  limit logins in the proxy as well. A new database starts with **admin / admin**, and
   whoever signs in first chooses the new password: do it before others can reach
   the server.
 - **HTTPS** uses a certificate that browsers warn about, unless you supply one.
@@ -50,8 +53,8 @@ ctest --preset default
 
 | Tests | Count | What they do |
 |---|---|---|
-| Web integration (`WebIntegrationTest`) | 68 | HTTP requests against a running server |
-| Other C++ tests | 194 | Engines against local servers and peers, scheduler, storage, migration, templates |
+| Web integration (`WebIntegrationTest`) | 70 | HTTP requests against a running server |
+| Other C++ tests | 212 | Engines against local servers and peers, scheduler, storage, migration, templates |
 | `tests/browser_e2e.py` | 142 | Every page in a browser; the count grows with the number of transfers |
 | `tests/browser_engine_test.py` | 57 | Real transfers through the browser; needs eD2k turned on |
 

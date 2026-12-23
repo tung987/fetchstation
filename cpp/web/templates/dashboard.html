@@ -74,7 +74,7 @@
       <td><div class="progress-bar-container"><div class="progress-bar-fill" style="width:0%"></div></div><span class="progress-text">0.0%</span></td>
       <td class="speed-cell">—</td>
       <td class="peer-cell">—</td>
-      <td><span class="status-badge status-{{status_class}}">{{status}}</span></td>
+      <td><span class="status-badge status-{{status_class}}">{{status}}</span>{{#reason}}<small class="wait-reason">{{reason}}</small>{{/reason}}</td>
       <td class="transfer-actions">
         {{#is_running}}
         <button class="btn btn-warning btn-sm" onclick="transferControl('{{id}}','pause')">Pause</button>
