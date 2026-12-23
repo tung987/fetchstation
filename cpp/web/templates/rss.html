@@ -1,0 +1,149 @@
+{{> file_icons}}
+<div class="page-header">
+  <div><h1>RSS</h1><p class="page-subtitle">New items from the feeds this server follows</p></div>
+  {{#has_feeds}}<div class="rss-tools">
+    <input type="search" class="list-filter" id="rss-filter" placeholder="Filter by name" aria-label="Filter by name" autocomplete="off">
+    {{#is_admin}}<a class="btn" href="/admin#rss">Manage feeds</a>{{/is_admin}}
+  </div>{{/has_feeds}}
+</div>
+
+{{^has_feeds}}
+<section class="card empty-state">
+  <h2>No feeds yet</h2>
+  {{#is_admin}}<p>Add the address of an RSS feed, and its items appear here.</p><a class="btn btn-primary" href="/admin#rss">Add a feed</a>{{/is_admin}}
+  {{^is_admin}}<p>An administrator of this server can add them.</p>{{/is_admin}}
+</section>
+{{/has_feeds}}
+
+{{#has_feeds}}
+<section class="card list-card">
+  <header>
+    <label class="rss-choice">Feed
+      <select id="rss-feed">
+        <option value="">All feeds</option>
+        {{#feeds}}<option value="{{feed_id}}" data-checked="{{checked}}">{{name}}</option>{{/feeds}}
+      </select>
+    </label>
+    <div class="rss-check"><span class="list-summary" id="rss-summary" role="status"></span><button type="button" class="btn btn-sm" id="rss-refresh">Check now</button></div>
+  </header>
+  <table class="list-table rss-table">
+    <thead><tr><th>Name</th><th class="number">Size</th><th class="when">Published</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+    <tbody id="rss-rows">
+    {{#items}}
+      <tr data-feed="{{feed_id}}">
+        <td>
+          <div class="item-name">
+            <svg class="icon icon-{{kind}}" aria-hidden="true"><use href="#icon-{{kind}}"/></svg>
+            <span>
+              <a href="{{link}}" target="_blank" rel="noopener noreferrer">{{title}}</a>
+              <small>{{feed}}</small>
+              {{#description}}<small class="about" title="{{description}}">{{description}}</small>{{/description}}
+              <small class="narrow">{{#size}}{{size}} · {{/size}}{{published}}</small>
+            </span>
+          </div>
+        </td>
+        <td class="number">{{#size}}{{size}}{{/size}}{{^size}}–{{/size}}</td>
+        <td class="when">{{#published}}{{published}}{{/published}}{{^published}}–{{/published}}</td>
+        <td class="item-buttons">{{#transfer_id}}<a class="rss-added" href="/transfers/{{transfer_id}}">Added</a>{{/transfer_id}}{{^transfer_id}}<button type="button" class="btn btn-sm" data-item="{{item_id}}">Download</button>{{/transfer_id}}</td>
+      </tr>
+    {{/items}}
+    </tbody>
+  </table>
+  <p class="empty-state" id="rss-empty" hidden></p>
+</section>
+{{/has_feeds}}
+
+<style>
+.rss-tools,.rss-check{display:flex;align-items:center;gap:var(--tf-space-3)}
+.rss-check .btn{flex-shrink:0}
+.rss-choice{display:flex;align-items:center;gap:var(--tf-space-2);margin:0;min-width:0}
+.rss-choice select{min-width:180px;max-width:100%;height:36px}
+.rss-table .number{width:100px}
+.rss-table .item-buttons{width:130px}
+.rss-table .about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.rss-added{display:inline-block;padding:0 var(--tf-space-3);font-size:.8125rem;font-weight:600;color:var(--tf-success-ink)}
+.rss-added::before{content:"✓ "}
+@media(max-width:768px){
+  .rss-tools{width:100%}
+  .rss-tools .list-filter{flex:1;min-width:0}
+  .rss-tools .btn{flex-shrink:0}
+  .rss-choice,.rss-check{width:100%}
+  .rss-choice select{flex:1;min-width:0}
+  .rss-check{justify-content:space-between}
+  .rss-table thead{display:none}
+  .rss-table .item-buttons{width:112px}
+}
+</style>
+{{#has_feeds}}
+<script>
+(function () {
+const $ = id => document.getElementById(id);
+const rows = [...$('rss-rows').rows], choice = $('rss-feed'), feeds = [...choice.options].slice(1);
+
+async function post(url) {
+  const response = await fetch(url, {method: 'POST', headers: {'X-FS-CSRF': document.querySelector('meta[name="csrf-token"]')?.content || ''}});
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(body.error || 'The server refused.');
+  return body;
+}
+
+const chosen = () => feeds.filter(feed => !choice.value || feed.value === choice.value);
+
+function update() {
+  const wanted = $('rss-filter').value.trim().toLowerCase();
+  let shown = 0;
+  for (const row of rows) {
+    row.hidden = (choice.value && row.dataset.feed !== choice.value) || !row.querySelector('a').textContent.toLowerCase().includes(wanted);
+    if (!row.hidden) ++shown;
+  }
+  // The times sort as text, so the first is the oldest.
+  const checked = chosen().map(feed => feed.dataset.checked).sort()[0];
+  $('rss-summary').textContent = `${shown} ${shown === 1 ? 'item' : 'items'}, ` + (checked ? `checked ${checked}` : chosen().length > 1 ? 'not all feeds could be read yet' : 'not read yet');
+  $('rss-empty').hidden = shown > 0;
+  $('rss-empty').textContent = wanted ? 'No items match.' : 'No items yet.';
+}
+$('rss-filter').addEventListener('input', update);
+choice.addEventListener('change', () => {
+  history.replaceState(null, '', choice.value ? '#feed-' + choice.value : location.pathname);
+  update();
+});
+const start = location.hash.replace('#feed-', '');
+if (feeds.some(feed => feed.value === start)) choice.value = start;
+update();
+
+$('rss-refresh').addEventListener('click', async event => {
+  event.target.disabled = true;
+  $('rss-summary').textContent = 'Checking…';
+  const failed = [];
+  for (const feed of chosen())
+    try { await post(`/api/rss/feeds/${feed.value}/refresh`); } catch { failed.push(feed.text); }
+  sessionStorage.setItem('tf-rss-message', failed.length ? 'Could not read ' + failed.join(', ') : '');
+  location.reload();
+});
+
+$('rss-rows').addEventListener('click', async event => {
+  const button = event.target.closest('[data-item]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    const {id} = await post(`/api/rss/items/${encodeURIComponent(button.dataset.item)}/transfer`);
+    const link = document.createElement('a');
+    link.className = 'rss-added';
+    link.href = '/transfers/' + encodeURIComponent(id);
+    link.textContent = 'Added';
+    button.replaceWith(link);
+    showToast('Added to your transfers', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+    button.disabled = false;
+  }
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+  const message = sessionStorage.getItem('tf-rss-message');
+  sessionStorage.removeItem('tf-rss-message');
+  if (message !== null) showToast(message || 'The feeds are up to date', message ? 'error' : 'success');
+});
+})();
+</script>
+{{/has_feeds}}

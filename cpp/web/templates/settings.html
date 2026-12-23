@@ -1,0 +1,291 @@
+<div class="page-header"><div><h1>Settings</h1><p class="page-subtitle">How this server downloads, stores and shows things</p></div></div>
+<div class="settings-layout">
+<nav class="settings-nav" id="settings-nav" aria-label="Settings sections"></nav>
+<div class="settings-main">
+
+<form id="admin-settings-form" class="settings-panel" novalidate>
+<header><h2 id="settings-heading"></h2><p id="settings-description"></p></header>
+<div id="admin-settings-fields"></div>
+<footer class="settings-actions">
+<span id="admin-settings-status" role="status"></span>
+<button type="button" class="btn btn-ghost" id="settings-reset">Reset to defaults</button>
+<button type="submit" class="btn btn-primary" id="settings-save" disabled>Save changes</button>
+</footer>
+</form>
+
+<section class="settings-panel" id="admin-links" hidden>
+<header><h2>Footer links</h2><p>Shown at the bottom of the dashboard for everyone.</p></header>
+<div id="admin-links-list"></div>
+<form id="admin-links-form" class="settings-inline-form">
+<h3 id="admin-links-title">Add a link</h3>
+<input type="hidden" name="id">
+<div class="settings-inline-fields">
+<label>Name <input name="name" required maxlength="255"></label>
+<label>Address <input name="url" type="url" required maxlength="2048" pattern="https?://.+" placeholder="https://"></label>
+<label class="narrow">Position <input name="sort_order" type="number" value="0" required></label>
+</div>
+<div class="settings-actions"><span id="admin-links-status" role="status"></span>
+<button class="btn btn-ghost" type="reset">Clear</button>
+<button class="btn btn-primary" type="submit">Save link</button></div>
+</form>
+</section>
+
+<section class="settings-panel" id="settings-about" aria-label="Application version" hidden>
+<header><h2>About</h2><p>The program running on this server.</p></header>
+<dl id="admin-version" class="settings-about"><dt>Version</dt><dd>Loading…</dd></dl>
+</section>
+
+</div>
+</div>
+<script>
+(function () {
+const COLUMNS = {name: 'Name', size: 'Size', progress: 'Progress', speed: 'Speed', peers: 'Seeds and peers', status: 'Status', actions: 'Actions'};
+const ENGINES = ['The Pirate Bay', 'Torrents-CSV', 'BitSearch'];
+// type: how a value is edited; anything else follows from the value itself.
+const SECTIONS = {
+  server: {icon: '🖥️', title: 'Server', text: 'Folders and limits for the whole server.', fields: {
+    download_root: {label: 'Download folder', help: 'Everything is saved inside this folder.', restart: true},
+    temp_dir: {label: 'Temporary folder', help: 'Holds uploads while they arrive.', restart: true},
+    max_concurrent_transfers: {label: 'Transfers at the same time', help: 'More are queued. 0 means no limit.'},
+    poll_interval_ms: {label: 'Check transfers every', unit: 'ms', help: 'From 100 to 60000. Lower reacts faster but works harder.', min: 100, max: 60000},
+    monitor_update_interval: {label: 'Refresh the monitor every', unit: 'seconds', min: 1, restart: true}}},
+  transfer: {icon: '⬇️', title: 'Transfers', text: 'Used for each new transfer unless it has its own settings.', fields: {
+    default_destination: {label: 'Default folder', help: 'Used when no folder is given.'},
+    default_max_download_rate: {label: 'Download limit', type: 'rate', help: 'Per transfer. 0 means no limit.'},
+    default_max_upload_rate: {label: 'Upload limit', type: 'rate', help: 'Per transfer. 0 means no limit.'},
+    default_max_connections: {label: 'Connections per torrent', help: '0 means no limit.'},
+    auto_start_on_add: {label: 'Start new transfers right away', help: 'When off, they wait until someone starts them.'},
+    rss_auto_download: {label: 'Download new RSS items', help: 'New feed items start by themselves, for the first administrator.'},
+    process_names: {label: 'Helper programs', help: 'Shown in the Monitor when they run. One name per line.'}}},
+  control: {icon: '🚦', title: 'Queue and seeding', text: 'What happens before and after a download.', fields: {
+    queue_enabled: {label: 'Use the queue', help: 'When off, transfers start without waiting for a free slot.'},
+    seed_on_complete: {label: 'Seed finished torrents', help: 'Keep sharing after the download is complete.'},
+    completion_action: {label: 'When a transfer finishes', choices: {none: 'Do nothing more', stop_seeding: 'Do not seed it', remove: 'Remove it from the list, keep the files'}}}},
+  webapp: {icon: '🎨', title: 'Interface', text: 'Defaults for how the site looks.', fields: {
+    page_title: {label: 'Site name', help: 'Shown in the navigation bar and in browser tabs.'},
+    items_per_page: {label: 'Transfers per page', help: 'Until a user chooses in their profile.', choices: {10: '10', 25: '25', 50: '50', 100: '100'}}}},
+  index: {icon: '📊', title: 'Dashboard columns', text: 'Columns in the transfer list, until a user chooses in their profile.', fields: {
+    visible_columns: {label: 'Visible columns', type: 'checks', choices: COLUMNS}}},
+  directory: {icon: '📁', title: 'Folders', text: 'Personal folders and folders to watch.', fields: {
+    enable_home_dirs: {label: 'A folder for each user', help: 'Downloads go to a folder named after the user.'},
+    watch_dir_paths: {label: 'Watched folders', help: 'New .torrent files in them start by themselves. One folder per line.'}}},
+  search: {icon: '🔎', title: 'Search engines', text: 'Sites used by the Search page, in this order.', fields: {
+    enabled_engines: {label: 'Engines', type: 'engines'}, engine_order: {type: 'hidden'}}},
+  stats: {icon: '📈', title: 'Statistics', text: 'The record of how much is transferred.', fields: {
+    stats_enabled: {label: 'Record statistics'},
+    stats_retention_days: {label: 'Keep for', unit: 'days', min: 1},
+    stats_update_interval: {label: 'Record every', unit: 'seconds', help: 'Finished transfers are always recorded.', min: 1}}},
+  activity: {icon: '📝', title: 'Activity log', text: 'The record of who did what.', fields: {
+    activity_retention_days: {label: 'Keep for', unit: 'days', min: 1}}}
+};
+const EXTRA = {'admin-links': {icon: '🔗', title: 'Footer links'}, 'settings-about': {icon: 'ℹ️', title: 'About'}};
+
+const byId = id => document.getElementById(id);
+const make = (tag, props = {}, ...children) => {
+  const element = Object.assign(document.createElement(tag), props);
+  element.append(...children);
+  return element;
+};
+const form = byId('admin-settings-form'), fields = byId('admin-settings-fields');
+const status = byId('admin-settings-status'), save = byId('settings-save');
+let current = '', readers = {}, dirty = false;
+
+function setStatus(text, tone = '') { status.textContent = text; status.className = tone; }
+function setDirty(value) {
+  dirty = value;
+  save.disabled = !value;
+  if (value) setStatus('Unsaved changes');
+}
+
+// Returns the control for a setting and a function that reads its value.
+function editor(key, value, field, all) {
+  const id = 'setting-' + key;
+  if (field.type === 'checks' || field.type === 'engines') {
+    const ordered = field.type === 'engines';
+    let names = ordered ? [...new Set([...(all.engine_order || []), ...ENGINES])].filter(name => ENGINES.includes(name))
+                        : Object.keys(field.choices);
+    const list = make('div', {className: ordered ? 'settings-order' : 'settings-checks'});
+    list.setAttribute('role', 'group');
+    list.setAttribute('aria-label', field.label);
+    for (const name of names) {
+      const box = make('input', {type: 'checkbox', value: name, checked: value.includes(name)});
+      const row = make('div', {}, make('label', {}, box, ' ' + (field.choices?.[name] || name)));
+      if (ordered) for (const [text, title, step] of [['↑', 'Move up', -1], ['↓', 'Move down', 1]]) {
+        const button = make('button', {type: 'button', className: 'btn btn-ghost btn-sm', textContent: text});
+        button.setAttribute('aria-label', title + ': ' + name);
+        button.onclick = () => {
+          const other = step < 0 ? row.previousElementSibling : row.nextElementSibling;
+          if (!other) return;
+          step < 0 ? other.before(row) : other.after(row);
+          button.focus();
+          setDirty(true);
+        };
+        row.append(button);
+      }
+      list.append(row);
+    }
+    const chosen = () => [...list.querySelectorAll('input')].filter(box => box.checked).map(box => box.value);
+    if (ordered) readers.engine_order = () => [...list.querySelectorAll('input')].map(box => box.value);
+    return [list, chosen];
+  }
+  if (field.choices) {
+    const select = make('select', {id});
+    for (const [choice, text] of Object.entries(field.choices)) select.add(new Option(text, choice));
+    if (!(value in field.choices)) select.add(new Option(value, value));
+    select.value = value;
+    return [select, () => typeof value === 'number' ? Number(select.value) : select.value];
+  }
+  if (typeof value === 'boolean') {
+    const box = make('input', {type: 'checkbox', id, checked: value, className: 'switch'});
+    box.setAttribute('role', 'switch');
+    return [box, () => box.checked];
+  }
+  if (Array.isArray(value)) {
+    const area = make('textarea', {id, value: value.join('\n'), rows: Math.max(3, value.length), spellcheck: false});
+    return [area, () => area.value.split('\n').map(line => line.trim()).filter(Boolean)];
+  }
+  const input = make('input', {id, type: typeof value === 'number' ? 'number' : 'text', value});
+  if (typeof value !== 'number') return [input, () => input.value.trim()];
+  const rate = field.type === 'rate';
+  if (rate) { input.value = +(value / 1024).toFixed(3); input.step = 'any'; }
+  input.min = field.min ?? 0;
+  if (field.max) input.max = field.max;
+  input.required = true;
+  const unit = rate ? 'KB/s' : field.unit;
+  const read = () => rate ? Math.round(Number(input.value) * 1024) : Number(input.value);
+  return [unit ? make('div', {className: 'input-unit'}, input, make('span', {textContent: unit})) : input, read];
+}
+
+function fieldRow(key, value, all) {
+  const known = SECTIONS[current].fields[key] || {};
+  if (known.type === 'hidden') return null;
+  const field = {label: key.replaceAll('_', ' '), ...known};
+  const [control, read] = editor(key, value, field, all);
+  readers[key] = read;
+  const wide = control.matches('textarea, .settings-checks, .settings-order');
+  const text = make('div', {className: 'setting-text'},
+    make(control.matches('.settings-checks, .settings-order') ? 'span' : 'label', {htmlFor: 'setting-' + key, className: 'setting-label', textContent: field.label}));
+  if (field.restart) text.append(make('span', {className: 'setting-restart', textContent: 'Needs a restart'}));
+  if (field.help) text.append(make('p', {id: 'help-' + key, textContent: field.help}));
+  const target = control.matches('input, select, textarea') ? control : control.querySelector('input');
+  if (field.help && target) target.setAttribute('aria-describedby', 'help-' + key);
+  return make('div', {className: 'setting-row' + (wide ? ' wide' : '')}, text, make('div', {className: 'setting-control'}, control));
+}
+
+async function loadAdminSettings(category) {
+  setDirty(false);
+  setStatus('');
+  byId('settings-heading').textContent = SECTIONS[category].title;
+  byId('settings-description').textContent = SECTIONS[category].text;
+  const response = await fetch('/api/admin/settings/' + category).catch(() => null);
+  if (current !== category) return;  // Another section was opened meanwhile
+  readers = {};
+  fields.replaceChildren();
+  if (!response?.ok) { setStatus('These settings could not be loaded.', 'error'); return; }
+  const data = await response.json();
+  const keys = [...new Set([...Object.keys(SECTIONS[category].fields), ...Object.keys(data)])].filter(key => key in data);
+  fields.append(...keys.map(key => fieldRow(key, data[key], data)).filter(Boolean));
+}
+
+function open(section) {
+  if (!SECTIONS[section] && !EXTRA[section]) section = 'server';
+  if (section === current) return;
+  if (dirty && !confirm('Leave without saving your changes?')) { history.replaceState(null, '', '#' + current); return; }
+  current = section;
+  form.hidden = !SECTIONS[section];
+  for (const id of Object.keys(EXTRA)) byId(id).hidden = id !== section;
+  for (const link of byId('settings-nav').children) {
+    const active = link.hash === '#' + section;
+    link.classList.toggle('active', active);
+    if (active) { link.setAttribute('aria-current', 'page'); link.scrollIntoView({block: 'nearest', inline: 'center'}); }
+    else link.removeAttribute('aria-current');
+  }
+  if (SECTIONS[section]) loadAdminSettings(section); else setDirty(false);
+}
+
+for (const [id, section] of Object.entries({...SECTIONS, ...EXTRA})) {
+  const icon = make('span', {textContent: section.icon});
+  icon.setAttribute('aria-hidden', 'true');
+  byId('settings-nav').append(make('a', {href: '#' + id}, icon, section.title));
+}
+addEventListener('hashchange', () => open(location.hash.slice(1)));
+addEventListener('beforeunload', event => { if (dirty) event.preventDefault(); });
+fields.addEventListener('input', () => setDirty(true));
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!form.reportValidity()) return;
+  const data = Object.fromEntries(Object.entries(readers).map(([key, read]) => [key, read()]));
+  const response = await fetch('/api/admin/settings/' + current, {
+    method: 'PUT', headers: {'Content-Type': 'application/json', 'X-FS-CSRF': getCsrfToken()}, body: JSON.stringify(data)
+  }).catch(() => null);
+  if (response?.ok) { setDirty(false); setStatus('Saved', 'success'); }
+  else setStatus('Not saved. Check the values and try again.', 'error');
+});
+byId('settings-reset').addEventListener('click', async () => {
+  if (!confirm('Reset all settings in “' + SECTIONS[current].title + '” to their defaults?')) return;
+  const response = await fetch('/api/admin/settings/' + current,
+                               {method: 'DELETE', headers: {'X-FS-CSRF': getCsrfToken()}}).catch(() => null);
+  if (!response?.ok) { setStatus('Reset failed.', 'error'); return; }
+  await loadAdminSettings(current);
+  setStatus('Defaults restored', 'success');
+});
+
+// --- Footer links
+const linkForm = byId('admin-links-form'), linkStatus = byId('admin-links-status');
+async function loadAdminLinks() {
+  const list = byId('admin-links-list');
+  const response = await fetch('/api/admin/links').catch(() => null);
+  if (!response?.ok) { linkStatus.textContent = 'The links could not be loaded.'; return; }
+  const links = await response.json();
+  list.replaceChildren();
+  if (!links.length) list.append(make('p', {className: 'settings-empty', textContent: 'No links yet.'}));
+  for (const link of links) {
+    const edit = make('button', {type: 'button', className: 'btn btn-ghost btn-sm', textContent: 'Edit'});
+    edit.onclick = () => {
+      for (const key of ['id', 'name', 'url', 'sort_order']) linkForm.elements[key].value = link[key];
+      byId('admin-links-title').textContent = 'Edit link';
+      linkForm.elements.name.focus();
+    };
+    const remove = make('button', {type: 'button', className: 'btn btn-danger-outline btn-sm', textContent: 'Delete'});
+    remove.onclick = async () => {
+      if (!confirm('Delete the link “' + link.name + '”?')) return;
+      const result = await fetch('/api/admin/links/' + encodeURIComponent(link.id),
+                                 {method: 'DELETE', headers: {'X-FS-CSRF': getCsrfToken()}}).catch(() => null);
+      linkStatus.textContent = result?.ok ? 'Link deleted' : 'Delete failed';
+      loadAdminLinks();
+    };
+    list.append(make('div', {className: 'setting-row'},
+      make('div', {className: 'setting-text'}, make('span', {className: 'setting-label', textContent: link.name}), make('p', {textContent: link.url})),
+      make('div', {className: 'setting-control'}, edit, remove)));
+  }
+}
+linkForm.addEventListener('reset', () => {
+  linkForm.elements.id.value = '';  // A reset does not clear hidden fields
+  byId('admin-links-title').textContent = 'Add a link';
+});
+linkForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const id = linkForm.elements.id.value;
+  const response = await fetch(id ? '/api/admin/links/' + encodeURIComponent(id) : '/api/admin/links', {
+    method: id ? 'PUT' : 'POST',
+    headers: {'Content-Type': 'application/json', 'X-FS-CSRF': getCsrfToken()},
+    body: JSON.stringify({name: linkForm.elements.name.value, url: linkForm.elements.url.value,
+                          sort_order: Number(linkForm.elements.sort_order.value)})
+  }).catch(() => null);
+  linkStatus.textContent = response?.ok ? 'Link saved' : 'Save failed';
+  if (response?.ok) { linkForm.reset(); loadAdminLinks(); }
+});
+
+// --- About
+fetch('/api/admin/version').then(response => response.ok ? response.json() : Promise.reject()).then(info => {
+  const hours = Math.floor(info.uptime_seconds / 3600), minutes = Math.floor(info.uptime_seconds / 60) % 60;
+  byId('admin-version').replaceChildren(...Object.entries({Name: info.name, Version: info.version, Built: info.build_date,
+    'Running for': `${Math.floor(hours / 24)} days, ${hours % 24} hours, ${minutes} minutes`})
+    .flatMap(([key, value]) => [make('dt', {textContent: key}), make('dd', {textContent: value})]));
+}).catch(() => { byId('admin-version').textContent = 'Version information is unavailable.'; });
+
+loadAdminLinks();
+open(location.hash.slice(1));
+})();
+</script>

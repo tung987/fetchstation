@@ -1,0 +1,71 @@
+<a href="/" class="back-link">&larr; Back to Transfers</a>
+<div class="detail-card" id="transfer-detail" data-transfer-id="{{id}}">
+<h2>Transfer Detail</h2>
+<nav class="tab-nav" aria-label="Transfer detail tabs">
+  <a href="#details" class="tab-link active" data-tab="details">Details</a>
+  <a href="#files" class="tab-link" data-tab="files">Files</a>
+  <a href="#checksums" class="tab-link" data-tab="checksums">Checksums</a>
+  <a href="#stats" class="tab-link" data-tab="stats">Stats</a>
+  <a href="#hosts" class="tab-link" data-tab="hosts">Hosts</a>
+  <a href="#scrape" class="tab-link" data-tab="scrape">Scrape</a>
+  <a href="#charts" class="tab-link" data-tab="charts">Charts</a>
+  <a href="#log" class="tab-link" data-tab="log">Log</a>
+  <a href="#settings" class="tab-link" data-tab="settings">Settings</a>
+  <a href="#control" class="tab-link" data-tab="control">Control</a>
+</nav>
+<div class="tab-content">
+<section id="details" class="tab-section active"><table class="detail-table">
+  <tr><td class="label">ID</td><td>{{id}}</td></tr>
+  <tr><td class="label">Source</td><td>{{source}}</td></tr>
+  <tr><td class="label">Destination</td><td>{{destination}}</td></tr>
+  <tr><td class="label">Status</td><td><span class="status-badge status-{{status_class}}">{{status}}</span></td></tr>
+  {{#error_message}}<tr><td class="label">Reason</td><td>{{error_message}}</td></tr>{{/error_message}}
+  <tr><td class="label">Created</td><td>{{created_at}}</td></tr>
+  <tr><td class="label">Owner</td><td>{{owner}}</td></tr>
+</table></section>
+<section id="files" class="tab-section"><p>Loading files...</p></section>
+<section id="checksums" class="tab-section"><p>Loading checksums...</p></section>
+<section id="stats" class="tab-section"><p>Loading stats...</p>
+  <h3>Speed history</h3><canvas id="transfer-speed-chart" width="600" height="130"></canvas>
+  <h3>Seeder and peer history</h3><canvas id="transfer-peers-chart" width="600" height="130"></canvas>
+</section>
+<section id="hosts" class="tab-section"><p>Loading hosts...</p></section>
+<section id="scrape" class="tab-section"><p>Loading scrape...</p></section>
+<section id="charts" class="tab-section"><div class="chart-container">
+  <h3>Uploaded vs downloaded</h3><canvas class="pie-chart" id="ratio-chart" width="240" height="180"></canvas>
+  <h3>Speed history</h3><canvas class="line-chart" id="speed-history-chart" width="600" height="150"></canvas>
+  <h3>Seeds and peers</h3><canvas class="line-chart" id="peer-history-chart" width="600" height="150"></canvas>
+</div></section>
+<section id="log" class="tab-section"><p>Loading log...</p></section>
+<section id="settings" class="tab-section">
+  <form id="transfer-settings" class="settings-form">
+    <label for="max-download-rate">Max download rate (bytes/s)</label><input id="max-download-rate" type="number" min="0" value="0">
+    <label for="max-upload-rate">Max upload rate (bytes/s)</label><input id="max-upload-rate" type="number" min="0" value="0">
+    <label for="max-connections">Max connections</label><input id="max-connections" type="number" min="0" value="0">
+    <label for="seed-ratio-limit">Stop seeding at ratio (0 for no limit)</label><input id="seed-ratio-limit" type="number" min="0" step="0.1" value="0">
+    <label for="completion-activity">Completion activity</label><select id="completion-activity"><option value="none">Server default</option><option value="stop_seeding">Do not seed</option><option value="remove">Remove from list, keep files</option></select>
+    <button type="submit" class="btn btn-primary">Save settings</button>
+  </form>
+  <p id="settings-message" role="status"></p>
+</section>
+<section id="control" class="tab-section"><div class="control-actions">
+  {{#is_running}}
+  <button class="btn btn-warning" onclick="transferControl('{{id}}','pause')">Pause</button>
+  <button class="btn btn-danger" onclick="transferControl('{{id}}','cancel')">Cancel</button>
+  <button class="btn btn-danger" onclick="transferControl('{{id}}','force-stop')">Force Stop</button>
+  {{/is_running}}
+  {{#is_paused}}
+  <button class="btn btn-success" onclick="transferControl('{{id}}','resume')">Resume</button>
+  <button class="btn btn-danger" onclick="transferControl('{{id}}','cancel')">Cancel</button>
+  {{/is_paused}}
+  {{#is_queued}}
+  <button class="btn btn-success" onclick="transferControl('{{id}}','resume')">Start</button>
+  <button class="btn btn-warning" onclick="transferControl('{{id}}','dequeue')">DeQueue</button>
+  {{/is_queued}}
+  {{#can_restart}}<button class="btn btn-success" onclick="transferControl('{{id}}','restart')">Restart</button>{{/can_restart}}
+  {{#can_wipe}}<button class="btn btn-warning" onclick="transferControl('{{id}}','wipe')">Wipe &amp; Retry</button>{{/can_wipe}}
+  <button class="btn btn-danger" onclick="deleteTransfer('{{id}}')">Delete</button>
+  {{#is_torrent}}<a class="btn" href="/api/transfers/{{id}}/metadata">Download Metadata</a>{{/is_torrent}}
+</div></section>
+</div>
+</div>

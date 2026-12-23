@@ -1,0 +1,329 @@
+<div class="page-header">
+  <h1>Bandwidth Statistics</h1>
+  <div class="segmented" role="group" aria-label="Statistics period">
+    <button type="button" data-period="day" aria-pressed="true">Last 30 days</button>
+    <button type="button" data-period="month" aria-pressed="false">This year</button>
+    <button type="button" data-period="year" aria-pressed="false">All years</button>
+  </div>
+</div>
+<p id="stats-error" class="stats-error" role="alert" hidden></p>
+
+<div class="stats-tiles">
+  <div class="card"><span>Downloaded</span><strong id="total-downloaded">–</strong></div>
+  <div class="card"><span>Uploaded</span><strong id="total-uploaded">–</strong></div>
+  <div class="card"><span>Share ratio</span><strong id="total-ratio">–</strong><small>Uploaded ÷ downloaded</small></div>
+  <div class="card"><span id="busiest-label">Busiest day</span><strong id="busiest">–</strong><small id="busiest-total"></small></div>
+</div>
+
+<section class="card stats-card" aria-labelledby="stats-title">
+  <header>
+    <h2 id="stats-title">Traffic per day</h2>
+    <ul class="stats-legend" aria-label="Colors">
+      <li><i class="down"></i>Downloaded</li>
+      <li><i class="up"></i>Uploaded</li>
+    </ul>
+  </header>
+  <div id="stats-chart"></div>
+  <p id="stats-empty" class="empty-state" hidden></p>
+  <details id="stats-details">
+    <summary>Show as a table</summary>
+    <div class="stats-table">
+      <table class="table">
+        <thead><tr><th id="stats-when">Day</th><th>Downloaded</th><th>Uploaded</th><th>Ratio</th></tr></thead>
+        <tbody id="stats-rows"></tbody>
+      </table>
+    </div>
+  </details>
+</section>
+
+<section class="card stats-reset">
+  <div><strong>Reset statistics</strong><p>Deletes your recorded traffic for all periods. Transfers and files stay.</p></div>
+  <button type="button" class="btn btn-danger-outline" id="reset-stats">Reset my statistics</button>
+</section>
+
+<style>
+.main-content{
+  --stats-down:#257de0;--stats-up:#f47230;
+  --stats-down:light-dark(#257de0,#338ced);--stats-up:light-dark(#f47230,#e76624);
+}
+.stats-error{padding:var(--tf-space-3) var(--tf-space-4);border-radius:var(--tf-radius-md);background:var(--tf-danger-soft);color:var(--tf-danger-ink)}
+.stats-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--tf-space-4);margin-bottom:var(--tf-space-4)}
+.stats-tiles .card{display:flex;flex-direction:column;gap:var(--tf-space-1);padding:var(--tf-space-4) var(--tf-space-5)}
+.stats-tiles span{font-size:.8125rem;color:var(--tf-text-secondary)}
+.stats-tiles strong{font-size:1.625rem;line-height:1.25;font-weight:650;letter-spacing:-.02em}
+.stats-tiles small{font-size:.75rem;color:var(--tf-text-muted)}
+.stats-card{margin-bottom:var(--tf-space-4)}
+.stats-card>header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--tf-space-2) var(--tf-space-4);margin-bottom:var(--tf-space-5)}
+.stats-card h2{margin:0;font-size:1.0625rem}
+.stats-legend{display:flex;gap:var(--tf-space-4);margin:0;padding:0;list-style:none;font-size:.8125rem;color:var(--tf-text-secondary)}
+.stats-legend li{display:flex;align-items:center;gap:var(--tf-space-2)}
+.stats-legend i{width:10px;height:10px;border-radius:3px}
+.stats-legend .down,.stats-columns .down{background:var(--stats-down)}
+.stats-legend .up,.stats-columns .up{background:var(--stats-up)}
+#stats-chart{transition:opacity .15s}
+#stats-chart.loading{opacity:.5}
+.stats-plot{position:relative;height:260px;margin:8px 0 28px 64px;border-radius:4px}
+.stats-grid-line{position:absolute;left:0;right:0;height:1px;background:var(--tf-border)}
+.stats-grid-line span{position:absolute;right:calc(100% + 10px);top:-.7em;font-size:.75rem;line-height:1.4;white-space:nowrap;color:var(--tf-text-muted);font-variant-numeric:tabular-nums}
+.stats-grid-line.base{background:var(--tf-border-strong)}
+.stats-columns{position:absolute;inset:0;display:flex}
+.stats-column{position:relative;flex:1 1 0;min-width:0;display:flex;align-items:flex-end;justify-content:center;gap:2px;border-radius:4px 4px 0 0}
+.stats-column.active{background:var(--tf-bg-hover)}
+.stats-column i{flex:0 1 36%;max-width:24px;border-radius:4px 4px 0 0}
+.stats-column b{position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);font-size:.75rem;font-weight:400;line-height:1.4;white-space:nowrap;color:var(--tf-text-muted)}
+.stats-column b.end{left:auto;right:0;transform:none}
+.stats-tip{position:absolute;z-index:5;top:0;pointer-events:none;min-width:150px;padding:var(--tf-space-2) var(--tf-space-3);background:var(--tf-bg-raised);border:1px solid var(--tf-border-strong);border-radius:var(--tf-radius-md);box-shadow:var(--tf-shadow-md);font-size:.8125rem}
+.stats-tip p{margin:0 0 2px;color:var(--tf-text-secondary)}
+.stats-tip div{display:flex;align-items:center;gap:var(--tf-space-2);color:var(--tf-text-secondary);white-space:nowrap}
+.stats-tip i{width:12px;height:3px;border-radius:2px}
+.stats-tip strong{color:var(--tf-text)}
+#stats-details{border-top:1px solid var(--tf-border);padding-top:var(--tf-space-3)}
+#stats-details summary{width:fit-content;cursor:pointer;font-size:.8125rem;font-weight:600;color:var(--tf-text-secondary)}
+.stats-table{max-height:360px;overflow:auto;margin-top:var(--tf-space-3)}
+.stats-table :is(th,td):not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
+.stats-reset{display:flex;align-items:center;justify-content:space-between;gap:var(--tf-space-4);padding:var(--tf-space-4) var(--tf-space-5)}
+.stats-reset p{margin:2px 0 0;font-size:.8125rem;color:var(--tf-text-muted)}
+.stats-reset .btn{flex-shrink:0;margin:0}
+@media(max-width:768px){
+  .stats-tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--tf-space-3)}
+  .stats-tiles .card{padding:var(--tf-space-3) var(--tf-space-4)}
+  .stats-tiles strong{font-size:1.25rem}
+  .stats-plot{height:210px;margin-left:56px}
+  .stats-column{gap:1px}
+  .stats-column i{flex-basis:40%;border-radius:2px 2px 0 0}
+  .stats-reset{flex-direction:column;align-items:stretch}
+}
+</style>
+<script>
+(function () {
+const userId = {{json user_id}};
+const $ = id => document.getElementById(id);
+const chart = $('stats-chart');
+const DAY = 86400000;
+let period = 'day', request = 0;
+
+const text = (date, options) => date.toLocaleDateString('en', {timeZone: 'UTC', ...options});
+const ratio = row => row.downloaded ? (row.uploaded / row.downloaded).toFixed(2) : '–';
+
+function add(parent, tag, className, content) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (content != null) element.textContent = content;
+  parent.append(element);
+  return element;
+}
+
+// Each period says what to ask for, and which columns to draw. Days, months
+// and years without traffic are not in the answer, but belong in the chart.
+const periods = {
+  day: {
+    unit: 'day', heading: 'Traffic per day, last 30 days', empty: 'No traffic in the last 30 days.',
+    query() {
+      const today = Math.floor(Date.now() / DAY) * DAY;
+      const iso = time => new Date(time).toISOString().slice(0, 10);
+      this.days = Array.from({length: 30}, (_, i) => iso(today - (29 - i) * DAY));
+      return `?start=${this.days[0]}&end=${this.days[29]}`;
+    },
+    columns() {
+      return this.days.map(key => {
+        const date = new Date(key);
+        return {key, label: text(date, {month: 'short', day: 'numeric'}), name: text(date, {weekday: 'short', month: 'short', day: 'numeric'})};
+      });
+    }
+  },
+  month: {
+    unit: 'month', empty: 'No traffic this year.',
+    query() {
+      this.year = new Date().getUTCFullYear();
+      this.heading = `Traffic per month, ${this.year}`;
+      return `?year=${this.year}`;
+    },
+    columns() {
+      return Array.from({length: 12}, (_, i) => {
+        const date = new Date(Date.UTC(this.year, i));
+        return {key: String(i + 1).padStart(2, '0'), label: text(date, {month: 'short'}), name: text(date, {month: 'long', year: 'numeric'})};
+      });
+    }
+  },
+  year: {
+    unit: 'year', heading: 'Traffic per year', empty: 'No traffic recorded yet.',
+    query: () => '',
+    columns(data) {
+      const last = new Date().getUTCFullYear();
+      const first = Math.min(last, ...data.map(row => Number(row.year)));
+      return Array.from({length: last - first + 1}, (_, i) => ({key: String(first + i), label: String(first + i), name: String(first + i)}));
+    }
+  }
+};
+
+// The distance between grid lines: 1, 2, 5, 10, ... of a unit, in 3 to 5 steps
+function gridStep(max) {
+  const unit = 1024 ** Math.max(0, Math.floor(Math.log(max) / Math.log(1024)));
+  for (const step of [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500])
+    if (step * unit * 5 >= max) return step * unit;
+  return unit * 1024;
+}
+
+function draw(rows) {
+  chart.replaceChildren();
+  const max = Math.max(1, ...rows.flatMap(row => [row.downloaded, row.uploaded]));
+  const step = Math.max(1, gridStep(max)), top = Math.ceil(max / step) * step;
+
+  const plot = add(chart, 'div', 'stats-plot');
+  plot.tabIndex = 0;
+  plot.setAttribute('role', 'group');
+  plot.setAttribute('aria-label', 'Column chart. Use the left and right arrow keys to read the values, or open the table below.');
+  for (let value = 0; value <= top; value += step) {
+    const line = add(plot, 'div', 'stats-grid-line' + (value ? '' : ' base'));
+    line.style.bottom = 100 * value / top + '%';
+    add(line, 'span', '', value ? formatBytes(value).replace('.0 ', ' ') : '0');
+  }
+
+  const columns = add(plot, 'div', 'stats-columns');
+  const elements = rows.map(row => {
+    const column = add(columns, 'div', 'stats-column');
+    for (const [key, name] of [['downloaded', 'down'], ['uploaded', 'up']]) {
+      const bar = add(column, 'i', name);
+      bar.style.height = row[key] ? `max(2px, ${100 * row[key] / top}%)` : '0';
+    }
+    add(column, 'b', '', row.label);
+    return column;
+  });
+
+  // Leave out names that do not fit, counting back from the newest.
+  function thinOut() {
+    const width = columns.offsetWidth / rows.length;
+    const widest = Math.max(...elements.map(column => column.lastChild.offsetWidth));
+    // The newest name moves left when it is wider than its column.
+    const every = Math.max(1, Math.ceil((widest + 12 + Math.max(0, widest - width) / 2) / width));
+    elements.forEach((column, i) => { column.lastChild.style.visibility = (rows.length - 1 - i) % every ? 'hidden' : ''; });
+    // The newest name stays inside the chart.
+    const last = elements.at(-1);
+    last.lastChild.classList.toggle('end', last.lastChild.offsetWidth > last.offsetWidth);
+  }
+  thinOut();
+  draw.resize = thinOut;
+
+  const tip = add(plot, 'div', 'stats-tip');
+  tip.setAttribute('role', 'status');
+  tip.hidden = true;
+  let active = -1;
+  function show(index) {
+    if (index === active) return;
+    elements[active]?.classList.remove('active');
+    active = index;
+    tip.hidden = index < 0;
+    if (index < 0) return;
+    const row = rows[index], column = elements[index];
+    column.classList.add('active');
+    tip.replaceChildren();
+    add(tip, 'p', '', row.name);
+    for (const [key, color, name] of [['downloaded', 'down', 'downloaded'], ['uploaded', 'up', 'uploaded']]) {
+      const line = add(tip, 'div');
+      add(line, 'i').style.background = `var(--stats-${color})`;
+      add(line, 'strong', '', formatBytes(row[key]));
+      add(line, 'span', '', name);
+    }
+    // Beside the column, on the side with room
+    const right = column.offsetLeft + column.offsetWidth + 8;
+    tip.style.left = (right + tip.offsetWidth <= plot.offsetWidth ? right : Math.max(0, column.offsetLeft - tip.offsetWidth - 8)) + 'px';
+  }
+  const at = event => {
+    const box = columns.getBoundingClientRect();
+    return Math.max(0, Math.min(rows.length - 1, Math.floor((event.clientX - box.left) / box.width * rows.length)));
+  };
+  plot.addEventListener('pointermove', event => show(at(event)));
+  plot.addEventListener('pointerdown', event => show(at(event)));
+  plot.addEventListener('pointerleave', event => { if (event.pointerType === 'mouse') show(-1); });
+  plot.addEventListener('focus', () => { if (active < 0 && plot.matches(':focus-visible')) show(rows.length - 1); });
+  plot.addEventListener('blur', () => show(-1));
+  plot.addEventListener('keydown', event => {
+    const target = {ArrowLeft: active < 0 ? rows.length - 1 : active - 1, ArrowRight: active + 1, Home: 0, End: rows.length - 1}[event.key];
+    if (event.key === 'Escape') show(-1);
+    if (target === undefined) return;
+    event.preventDefault();
+    show(Math.max(0, Math.min(rows.length - 1, target)));
+  });
+}
+
+function fail(message) {
+  $('stats-error').textContent = message;
+  $('stats-error').hidden = !message;
+}
+
+async function load(name) {
+  const current = ++request;
+  period = name;
+  document.querySelectorAll('[data-period]').forEach(button =>
+    button.setAttribute('aria-pressed', button.dataset.period === name));
+  chart.classList.add('loading');
+  try {
+    const view = periods[name];
+    const response = await fetch(`/api/stats/user/${encodeURIComponent(userId)}/by-${name}${view.query()}`);
+    if (!response.ok) throw Error('Could not load your statistics. Try again in a moment.');
+    const data = await response.json();
+    if (current !== request) return;  // Another period was chosen meanwhile
+
+    const found = new Map(data.map(row => [row.date || row.month || row.year, row]));
+    const rows = view.columns(data).map(column => ({
+      ...column, downloaded: found.get(column.key)?.downloaded || 0, uploaded: found.get(column.key)?.uploaded || 0
+    }));
+    const total = {downloaded: 0, uploaded: 0};
+    let busiest = rows[0];
+    for (const row of rows) {
+      total.downloaded += row.downloaded;
+      total.uploaded += row.uploaded;
+      if (row.downloaded + row.uploaded > busiest.downloaded + busiest.uploaded) busiest = row;
+    }
+    const any = total.downloaded + total.uploaded > 0;
+
+    $('total-downloaded').textContent = formatBytes(total.downloaded);
+    $('total-uploaded').textContent = formatBytes(total.uploaded);
+    $('total-ratio').textContent = ratio(total);
+    $('busiest-label').textContent = `Busiest ${view.unit}`;
+    $('busiest').textContent = any ? busiest.label : '–';
+    $('busiest-total').textContent = any ? `${formatBytes(busiest.downloaded + busiest.uploaded)} in total` : '';
+    $('stats-title').textContent = view.heading;
+    $('stats-when').textContent = view.unit[0].toUpperCase() + view.unit.slice(1);
+
+    chart.hidden = $('stats-details').hidden = !any;
+    $('stats-empty').hidden = any;
+    $('stats-empty').textContent = view.empty + ' It appears here as transfers run and finish.';
+    if (any) draw(rows); else chart.replaceChildren();
+
+    $('stats-rows').replaceChildren();
+    for (const row of [...rows].reverse()) {
+      if (!row.downloaded && !row.uploaded) continue;
+      const line = add($('stats-rows'), 'tr');
+      for (const value of [row.name, formatBytes(row.downloaded), formatBytes(row.uploaded), ratio(row)]) add(line, 'td', '', value);
+    }
+    fail('');
+  } catch (error) {
+    if (current === request) fail(error.message);
+  } finally {
+    if (current === request) chart.classList.remove('loading');
+  }
+}
+
+document.querySelectorAll('[data-period]').forEach(button =>
+  button.addEventListener('click', () => load(button.dataset.period)));
+window.addEventListener('resize', () => { if (chart.firstChild) draw.resize(); });
+
+$('reset-stats').addEventListener('click', async () => {
+  if (!confirm('Delete all your recorded statistics? This cannot be undone.')) return;
+  try {
+    const response = await fetch('/api/stats/reset', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-FS-CSRF': document.querySelector('meta[name="csrf-token"]')?.content || ''},
+      body: JSON.stringify({user_id: userId})
+    });
+    if (!response.ok) throw Error();
+    load(period);
+  } catch {
+    fail('Could not reset your statistics.');
+  }
+});
+
+document.addEventListener('DOMContentLoaded', () => load('day'));
+})();
+</script>

@@ -1,0 +1,59 @@
+name: C++ CI
+
+on:
+  push:
+    paths: ["cpp/**", ".github/workflows/cpp-ci.yml"]
+  pull_request:
+    paths: ["cpp/**", ".github/workflows/cpp-ci.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240  # The first run compiles all libraries
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-cache
+      VCPKG_DISABLE_METRICS: "1"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the build and test programs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build autoconf automake libtool pkg-config ffmpeg python3-paramiko
+
+      # The libraries are built again only when their versions change.
+      - uses: actions/cache@v6
+        with:
+          path: vcpkg-cache
+          key: vcpkg-ubuntu-24.04-${{ hashFiles('cpp/vcpkg.json') }}
+          restore-keys: vcpkg-ubuntu-24.04-
+
+      - name: Get vcpkg at the pinned version
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          git clone --quiet --filter=blob:none https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout --quiet "$(jq -r '."builtin-baseline"' cpp/vcpkg.json)"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh"
+
+      - name: Configure
+        working-directory: cpp
+        run: cmake --preset default
+
+      - name: Build
+        working-directory: cpp
+        run: cmake --build --preset default --parallel 4
+
+      - name: Test
+        working-directory: cpp
+        # The tests need the system's Python, which has paramiko.
+        run: PATH="/usr/bin:$PATH" ctest --preset default

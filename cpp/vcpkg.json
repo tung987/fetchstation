@@ -1,0 +1,17 @@
+{
+  "name": "fetchstation",
+  "dependencies": [
+    "drogon",
+    "sqlite3",
+    "gtest",
+    "libtorrent",
+    {
+      "name": "curl",
+      "features": [
+        "ssh"
+      ]
+    },
+    "argon2"
+  ],
+  "builtin-baseline": "c424a39c3297a88fd83c6c797fcc3be932afed2a"
+}

@@ -1,0 +1,77 @@
+<h1>Server Monitor</h1>
+<p id="monitor-error" role="status"></p>
+<div class="monitor-grid">
+<section><h2>CPU</h2><progress id="monitor-cpu" max="100" value="0"></progress><span id="monitor-cpu-label">0%</span></section>
+<section><h2>Memory</h2><progress id="monitor-memory" max="100" value="0"></progress><span id="monitor-memory-label">0%</span></section>
+<section><h2>Disk</h2><div id="monitor-disks"></div></section>
+<section><h2>Network</h2><p>Download: <span id="monitor-down">—</span></p><p>Upload: <span id="monitor-up">—</span></p></section>
+</div>
+<h2 id="processes">Helper Processes</h2>
+<p id="monitor-process-error" role="status"></p>
+<table class="admin-table"><thead><tr><th>PID</th><th>Name</th><th>CPU%</th><th>Mem%</th><th>Uptime</th><th>Action</th></tr></thead>
+<tbody id="monitor-processes"></tbody></table>
+<h2>Transfers</h2><div id="monitor-transfers"></div>
+<h2>Engine Status</h2><table class="admin-table"><thead><tr><th>Engine</th><th>Active transfers</th></tr></thead><tbody id="monitor-engines"></tbody></table>
+<style>
+.monitor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem}
+.monitor-grid section{padding:1rem;background:var(--tf-bg-surface);border:1px solid var(--tf-border);border-radius:var(--tf-radius-lg)}
+.monitor-grid progress{width:75%;margin-right:.5rem}
+</style>
+<script>
+(function(){
+const interval={{interval}};
+const text=(id,value)=>document.getElementById(id).textContent=value;
+function row(cells){
+  const tr=document.createElement('tr');
+  for(const value of cells){const td=document.createElement('td');td.textContent=value;tr.append(td);}
+  return tr;
+}
+async function refresh(){
+ try{
+  const response=await fetch('/api/admin/monitor');
+  if(!response.ok)throw Error('Monitor unavailable');
+  const data=await response.json();
+  for(const key of ['cpu','memory']){
+    const value=data[key+'_percent'];
+    document.getElementById('monitor-'+key).value=value;
+    text('monitor-'+key+'-label',value.toFixed(1)+'%');
+  }
+  text('monitor-down',formatSpeed(data.network.download_bytes_per_second));
+  text('monitor-up',formatSpeed(data.network.upload_bytes_per_second));
+  const disks=document.getElementById('monitor-disks');disks.replaceChildren();
+  for(const disk of data.disk_usage){
+    const label=document.createElement('p');label.textContent=disk.mount+' '+disk.percent.toFixed(1)+'%';
+    const bar=document.createElement('progress');bar.max=100;bar.value=disk.percent;
+    disks.append(label,bar);
+  }
+  text('monitor-transfers',Object.entries(data.transfer_counts).map(([key,value])=>key+': '+value).join(' | '));
+  const engines=document.getElementById('monitor-engines');engines.replaceChildren();
+  for(const [name,count] of Object.entries(data.engine_status))engines.append(row([name,count]));
+  const processResponse=await fetch('/api/admin/processes');
+  if(processResponse.ok){
+    const processData=await processResponse.json();
+    const body=document.getElementById('monitor-processes');body.replaceChildren();
+    for(const process of processData.processes){
+      const tr=row([process.pid,process.name,process.cpu_percent.toFixed(1),
+        process.memory_percent.toFixed(1),Math.floor(process.elapsed_seconds)+'s']);
+      const td=document.createElement('td');
+      const button=document.createElement('button');button.textContent='Kill';
+      button.addEventListener('click',async()=>{
+        if(!confirm('Send SIGTERM to '+process.name+' (PID '+process.pid+')?'))return;
+        const csrf=typeof getCsrfToken==='function' ? getCsrfToken() : '';
+        const response=await fetch('/api/admin/processes/'+process.pid+'/kill',{
+          method:'POST',headers:{'X-FS-CSRF':csrf}
+        });
+        if(!response.ok){text('monitor-process-error','Could not terminate process '+process.pid);return;}
+        refresh();
+      });
+      td.append(button);tr.append(td);body.append(tr);
+    }
+    text('monitor-process-error',processData.processes.length?'':'No helper programs are running.');
+  }else{text('monitor-process-error','Process list unavailable');}
+  text('monitor-error','');
+ }catch(e){text('monitor-error',e.message);}
+}
+document.addEventListener('DOMContentLoaded',refresh);setInterval(refresh,interval);
+})();
+</script>

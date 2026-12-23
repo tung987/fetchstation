@@ -1,0 +1,24 @@
+# Build
+cpp/build/
+cpp/vcpkg_installed/
+cpp/Testing/
+
+# Local setup and private data
+/cpp/.env
+/cpp/certs/
+cpp/docker-compose.override.yml
+*.db
+*.pem
+*.key
+
+# Editors, system, Python, Node
+.vscode/
+.idea/
+*.sw[op]
+*~
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/

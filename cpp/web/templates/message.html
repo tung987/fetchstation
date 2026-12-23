@@ -1,0 +1,25 @@
+<a class="back-link" href="{{#received}}/messages{{/received}}{{^received}}/messages/sent{{/received}}">← Back to {{#received}}inbox{{/received}}{{^received}}sent{{/received}}</a>
+<article class="card message-view">
+  <header>
+    <span class="avatar" aria-hidden="true">{{initial}}</span>
+    <div>
+      <h1>{{subject}}</h1>
+      <p>{{#received}}From{{/received}}{{^received}}To{{/received}} <strong>{{person}}</strong> · {{time}}</p>
+    </div>
+  </header>
+  <div class="message-body">{{body}}</div>
+  <footer>
+    <a class="btn btn-primary" href="/messages?recipient={{reply_to}}&amp;subject={{reply_subject}}">{{#received}}Reply{{/received}}{{^received}}Write again{{/received}}</a>
+    {{#received}}<button type="button" class="btn btn-danger-outline" id="delete-message" data-id="{{id}}">Delete</button>{{/received}}
+    <span id="message-status" role="status"></span>
+  </footer>
+</article>
+<script>
+document.getElementById('delete-message')?.addEventListener('click', async event => {
+  if (!confirm('Delete this message?')) return;
+  const response = await fetch('/api/messages/' + encodeURIComponent(event.target.dataset.id),
+                               {method: 'DELETE', headers: {'X-FS-CSRF': getCsrfToken()}}).catch(() => null);
+  if (response?.ok) location.href = '/messages';
+  else document.getElementById('message-status').textContent = 'Could not delete the message.';
+});
+</script>

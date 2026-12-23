@@ -1,0 +1,99 @@
+{{> file_icons}}
+<div class="page-header">
+  <h1>Transfer History</h1>
+  <input type="search" class="list-filter" id="history-filter" placeholder="Filter by name or source" aria-label="Filter by name or source" autocomplete="off">
+</div>
+
+<section class="card list-card">
+  <header>
+    <div class="segmented" role="group" aria-label="Show">
+      <button type="button" data-show="" aria-pressed="true">All <small>{{total}}</small></button>
+      <button type="button" data-show="completed" aria-pressed="false">Completed <small>{{completed_count}}</small></button>
+      <button type="button" data-show="failed" aria-pressed="false">Failed <small>{{failed_count}}</small></button>
+    </div>
+    <span class="list-summary">{{#is_limited}}Latest {{/is_limited}}{{total}} {{#one_transfer}}transfer{{/one_transfer}}{{^one_transfer}}transfers{{/one_transfer}}, {{total_size}}</span>
+  </header>
+  <table class="list-table history-table">
+    <thead><tr>
+      <th>Name</th><th class="state">Status</th><th class="number">Size</th><th class="when">Finished</th>
+      {{#is_admin}}<th class="owner">User</th>{{/is_admin}}<th><span class="visually-hidden">Actions</span></th>
+    </tr></thead>
+    <tbody id="history-rows">
+    {{#transfers}}
+      <tr data-status="{{status_class}}" data-text="{{name}} {{source}} {{owner}}">
+        <td>
+          <div class="item-name">
+            <svg class="icon icon-{{kind}}" aria-hidden="true"><use href="#icon-{{kind}}"/></svg>
+            <span>
+              <a href="/transfers/{{id}}">{{name}}</a>
+              <small title="{{source}}">{{origin}}</small>
+              {{#is_failed}}{{#error_message}}<small class="failure">{{error_message}}</small>{{/error_message}}{{/is_failed}}
+              <small class="narrow">{{size}} · {{completed}}{{#is_admin}} · {{owner}}{{/is_admin}}</small>
+            </span>
+          </div>
+        </td>
+        <td class="state"><span class="status-badge status-{{status_class}}">{{status}}</span></td>
+        <td class="number">{{size}}</td>
+        <td class="when" title="Added {{created}}">{{completed}}</td>
+        {{#is_admin}}<td class="owner">{{owner}}</td>{{/is_admin}}
+        <td class="item-buttons"><button type="button" class="btn btn-sm" data-source="{{source}}" data-destination="{{destination}}" title="Adds this transfer again, to {{destination}}">{{#is_failed}}Try again{{/is_failed}}{{^is_failed}}Download again{{/is_failed}}</button></td>
+      </tr>
+    {{/transfers}}
+    </tbody>
+  </table>
+  <p class="empty-state" id="history-empty"{{#total}} hidden{{/total}}>No finished transfers yet.</p>
+</section>
+
+<style>
+.segmented small{margin-left:4px;font-size:.75rem;font-weight:400;color:var(--tf-text-muted)}
+.history-table .item-buttons{width:150px}
+.history-table .state{width:120px}
+.history-table .number{width:100px}
+.history-table .when{width:190px}
+.history-table .owner{width:110px;color:var(--tf-text-secondary);overflow-wrap:anywhere}
+.history-table .failure{color:var(--tf-danger-ink)}
+@media(max-width:1000px){.history-table .owner{display:none}}
+@media(max-width:768px){
+  .history-table .state,.history-table thead{display:none}
+  .history-table .item-buttons{width:126px}
+}
+</style>
+<script>
+(function () {
+const rows = [...document.getElementById('history-rows').rows];
+const filter = document.getElementById('history-filter'), empty = document.getElementById('history-empty');
+let show = '';
+
+function update() {
+  const wanted = filter.value.trim().toLowerCase();
+  for (const row of rows)
+    row.hidden = (show && row.dataset.status !== show) || !row.dataset.text.toLowerCase().includes(wanted);
+  empty.hidden = rows.some(row => !row.hidden);
+  empty.textContent = !rows.length ? 'No finished transfers yet.' : wanted ? 'No transfers match.' : `No ${show} transfers.`;
+}
+filter.addEventListener('input', update);
+document.querySelectorAll('[data-show]').forEach(button => button.addEventListener('click', () => {
+  show = button.dataset.show;
+  document.querySelectorAll('[data-show]').forEach(other => other.setAttribute('aria-pressed', other === button));
+  update();
+}));
+
+document.getElementById('history-rows').addEventListener('click', async event => {
+  const button = event.target.closest('[data-source]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/transfers', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-FS-CSRF': document.querySelector('meta[name="csrf-token"]')?.content || ''},
+      body: JSON.stringify({source: button.dataset.source, destination: button.dataset.destination})
+    });
+    if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || 'the server refused');
+    location.href = '/';
+  } catch (error) {
+    showToast('Could not add the transfer: ' + error.message, 'error');
+    button.disabled = false;
+  }
+});
+})();
+</script>

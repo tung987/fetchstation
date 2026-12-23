@@ -1,0 +1,955 @@
+#include <gtest/gtest.h>
+#include <filesystem>
+#include <fstream>
+
+#include "application/transfer_scheduler.hpp"
+#include "application/default_transfer_manager.hpp"
+#include "application/in_memory_queue_manager.hpp"
+#include "application/bittorrent_engine.hpp"
+#include "application/fetcher_engine.hpp"
+#include "application/youtube_engine.hpp"
+#include "application/ed2k_engine.hpp"
+#include "application/event_bus.hpp"
+#include "infrastructure/events/in_memory_event_bus.hpp"
+#include "infrastructure/persistence/schema_manager.hpp"
+#include "infrastructure/persistence/sqlite_database.hpp"
+#include "infrastructure/persistence/sqlite_transfer_repository.hpp"
+#include "infrastructure/persistence/sqlite_stats_repository.hpp"
+#include "infrastructure/persistence/sqlite_transfer_settings_repository.hpp"
+
+using namespace tf::domain;
+using namespace tf::application;
+using namespace tf::infrastructure::events;
+
+namespace
+{
+
+// Simple in-memory engine implementations for testing the scheduler.
+
+class MockBitTorrentEngine final : public BitTorrentEngine
+{
+public:
+    explicit MockBitTorrentEngine(EventBus& bus) : event_bus_(bus) {}
+
+    void start(const Transfer& transfer) override
+    {
+        statuses_[transfer.id] = TransferStatus::Running;
+        event_bus_.publish({transfer.id, TransferEventType::Started, std::chrono::system_clock::now()});
+    }
+    void pause(const std::string& id) override { if (statuses_.count(id)) statuses_[id] = TransferStatus::Paused; }
+    void resume(const std::string& id) override { if (statuses_.count(id)) statuses_[id] = TransferStatus::Running; }
+    void cancel(const std::string& id) override { statuses_.erase(id); }
+    std::optional<TransferStatus> status(const std::string& id) override
+    {
+        auto it = statuses_.find(id);
+        return it != statuses_.end() ? std::optional(it->second) : std::nullopt;
+    }
+private:
+    EventBus& event_bus_;
+    std::unordered_map<std::string, TransferStatus> statuses_;
+};
+
+class MockFetcherEngine : public FetcherEngine
+{
+public:
+    explicit MockFetcherEngine(EventBus& bus) : event_bus_(bus) {}
+
+    void start(const Transfer& transfer) override
+    {
+        statuses_[transfer.id] = TransferStatus::Running;
+        event_bus_.publish({transfer.id, TransferEventType::Started, std::chrono::system_clock::now()});
+    }
+    void pause(const std::string& id) override { if (statuses_.count(id)) statuses_[id] = TransferStatus::Paused; }
+    void resume(const std::string& id) override { if (statuses_.count(id)) statuses_[id] = TransferStatus::Running; }
+    void cancel(const std::string& id) override { statuses_.erase(id); }
+    std::optional<TransferStatus> status(const std::string& id) override
+    {
+        auto it = statuses_.find(id);
+        return it != statuses_.end() ? std::optional(it->second) : std::nullopt;
+    }
+private:
+    EventBus& event_bus_;
+    std::unordered_map<std::string, TransferStatus> statuses_;
+};
+
+class MockYouTubeEngine final : public YouTubeEngine
+{
+public:
+    explicit MockYouTubeEngine(EventBus& bus) : event_bus_(bus) {}
+
+    void start(const Transfer& transfer) override
+    {
+        statuses_[transfer.id] = TransferStatus::Running;
+        event_bus_.publish({transfer.id, TransferEventType::Started, std::chrono::system_clock::now()});
+    }
+    void pause(const std::string& id) override { if (statuses_.count(id)) statuses_[id] = TransferStatus::Paused; }
+    void resume(const std::string& id) override { if (statuses_.count(id)) statuses_[id] = TransferStatus::Running; }
+    void cancel(const std::string& id) override { statuses_.erase(id); }
+    std::optional<TransferStatus> status(const std::string& id) override
+    {
+        auto it = statuses_.find(id);
+        return it != statuses_.end() ? std::optional(it->second) : std::nullopt;
+    }
+private:
+    EventBus& event_bus_;
+    std::unordered_map<std::string, TransferStatus> statuses_;
+};
+
+class MockEd2kEngine final : public Ed2kEngine
+{
+public:
+    explicit MockEd2kEngine(EventBus& bus) : event_bus_(bus) {}
+
+    void start(const Transfer& transfer) override
+    {
+        statuses_[transfer.id] = TransferStatus::Running;
+        event_bus_.publish({transfer.id, TransferEventType::Started, std::chrono::system_clock::now()});
+    }
+    void pause(const std::string& id) override { if (statuses_.count(id)) statuses_[id] = TransferStatus::Paused; }
+    void resume(const std::string& id) override { if (statuses_.count(id)) statuses_[id] = TransferStatus::Running; }
+    void cancel(const std::string& id) override { statuses_.erase(id); }
+    std::optional<TransferStatus> status(const std::string& id) override
+    {
+        auto it = statuses_.find(id);
+        return it != statuses_.end() ? std::optional(it->second) : std::nullopt;
+    }
+private:
+    EventBus& event_bus_;
+    std::unordered_map<std::string, TransferStatus> statuses_;
+};
+
+} // namespace
+
+TEST(TransferScheduler, ReturnsEngineStatsForActiveTransfers)
+{
+    class StatsFetcher final : public MockFetcherEngine
+    {
+    public:
+        using MockFetcherEngine::MockFetcherEngine;
+
+        std::optional<TransferStats> stats(const std::string& id) override
+        {
+            if (!status(id)) return std::nullopt;
+            TransferStats result;
+            result.progress = 0.5;
+            result.total_bytes = 2048;
+            result.downloaded_bytes = 1024;
+            result.download_rate = 256.0;
+            result.eta_seconds = 4.0;
+            result.state = "downloading";
+            return result;
+        }
+    };
+
+    InMemoryEventBus bus;
+    StatsFetcher fetcher(bus);
+
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+
+    TransferScheduler scheduler(queue, manager, bus, nullptr, &fetcher, nullptr, nullptr);
+
+    EXPECT_FALSE(scheduler.get_stats("missing").has_value());
+    EXPECT_TRUE(scheduler.get_all_stats().empty());
+
+    Transfer transfer;
+    transfer.id = "stats-fetch";
+    transfer.source = "https://example.com/archive.zip";
+    transfer.destination = "/downloads";
+    queue.enqueue(transfer);
+    ASSERT_TRUE(scheduler.dispatch_next());
+
+    auto stats = scheduler.get_stats(transfer.id);
+    ASSERT_TRUE(stats.has_value());
+    EXPECT_DOUBLE_EQ(stats->progress, 0.5);
+    EXPECT_EQ(stats->total_bytes, 2048);
+    EXPECT_EQ(stats->downloaded_bytes, 1024);
+    EXPECT_DOUBLE_EQ(stats->download_rate, 256.0);
+    EXPECT_DOUBLE_EQ(stats->eta_seconds, 4.0);
+    EXPECT_EQ(stats->state, "downloading");
+
+    auto all = scheduler.get_all_stats();
+    ASSERT_EQ(all.size(), 1u);
+    EXPECT_EQ(all.at(transfer.id).downloaded_bytes, 1024);
+
+    ASSERT_TRUE(scheduler.cancel(transfer.id));
+    EXPECT_FALSE(scheduler.get_stats(transfer.id).has_value());
+    EXPECT_TRUE(scheduler.get_all_stats().empty());
+}
+
+TEST(TransferScheduler, DispatchesMagnetToBitTorrentEngine)
+{
+    InMemoryEventBus bus;
+    MockBitTorrentEngine bt(bus);
+    MockFetcherEngine fetcher(bus);
+    MockYouTubeEngine yt(bus);
+    MockEd2kEngine ed2k(bus);
+
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+
+    TransferScheduler scheduler(queue, manager, bus, &bt, &fetcher, &yt, &ed2k);
+
+    Transfer transfer;
+    transfer.id = "sched-001";
+    transfer.owner_user_id = "user-1";
+    transfer.source = "magnet:?xt=urn:btih:abc123";
+    transfer.destination = "/downloads";
+    queue.enqueue(transfer);
+
+    bool dispatched = scheduler.dispatch_next();
+
+    EXPECT_TRUE(dispatched);
+    EXPECT_EQ(scheduler.active_count(), 1u);
+    auto status = bt.status("sched-001");
+    ASSERT_TRUE(status.has_value());
+    EXPECT_EQ(*status, TransferStatus::Running);
+}
+
+TEST(TransferScheduler, DispatchesHttpToFetcherEngine)
+{
+    InMemoryEventBus bus;
+    MockBitTorrentEngine bt(bus);
+    MockFetcherEngine fetcher(bus);
+    MockYouTubeEngine yt(bus);
+    MockEd2kEngine ed2k(bus);
+
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+
+    TransferScheduler scheduler(queue, manager, bus, &bt, &fetcher, &yt, &ed2k);
+
+    Transfer transfer;
+    transfer.id = "sched-002";
+    transfer.source = "https://example.com/file.zip";
+    transfer.destination = "/downloads";
+    queue.enqueue(transfer);
+
+    bool dispatched = scheduler.dispatch_next();
+
+    EXPECT_TRUE(dispatched);
+    auto status = fetcher.status("sched-002");
+    ASSERT_TRUE(status.has_value());
+    EXPECT_EQ(*status, TransferStatus::Running);
+}
+
+TEST(TransferScheduler, DispatchesYoutubeToYouTubeEngine)
+{
+    InMemoryEventBus bus;
+    MockBitTorrentEngine bt(bus);
+    MockFetcherEngine fetcher(bus);
+    MockYouTubeEngine yt(bus);
+    MockEd2kEngine ed2k(bus);
+
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+
+    TransferScheduler scheduler(queue, manager, bus, &bt, &fetcher, &yt, &ed2k);
+
+    Transfer transfer;
+    transfer.id = "sched-003";
+    transfer.source = "https://www.youtube.com/watch?v=abc123";
+    transfer.destination = "/downloads";
+    queue.enqueue(transfer);
+
+    bool dispatched = scheduler.dispatch_next();
+
+    EXPECT_TRUE(dispatched);
+    auto status = yt.status("sched-003");
+    ASSERT_TRUE(status.has_value());
+    EXPECT_EQ(*status, TransferStatus::Running);
+}
+
+TEST(TransferScheduler, DispatchesEd2kToEd2kEngine)
+{
+    InMemoryEventBus bus;
+    MockBitTorrentEngine bt(bus);
+    MockFetcherEngine fetcher(bus);
+    MockYouTubeEngine yt(bus);
+    MockEd2kEngine ed2k(bus);
+
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+
+    TransferScheduler scheduler(queue, manager, bus, &bt, &fetcher, &yt, &ed2k);
+
+    Transfer transfer;
+    transfer.id = "sched-004";
+    transfer.source = "ed2k://|file|test.mp4|1024|abc123|/";
+    transfer.destination = "/downloads";
+    queue.enqueue(transfer);
+
+    bool dispatched = scheduler.dispatch_next();
+
+    EXPECT_TRUE(dispatched);
+    auto status = ed2k.status("sched-004");
+    ASSERT_TRUE(status.has_value());
+    EXPECT_EQ(*status, TransferStatus::Running);
+}
+
+TEST(TransferScheduler, ReturnsFalseOnEmptyQueue)
+{
+    InMemoryEventBus bus;
+    MockBitTorrentEngine bt(bus);
+    MockFetcherEngine fetcher(bus);
+    MockYouTubeEngine yt(bus);
+    MockEd2kEngine ed2k(bus);
+
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+
+    TransferScheduler scheduler(queue, manager, bus, &bt, &fetcher, &yt, &ed2k);
+
+    EXPECT_FALSE(scheduler.dispatch_next());
+    EXPECT_EQ(scheduler.active_count(), 0u);
+}
+
+TEST(TransferScheduler, PauseAndResumeThroughScheduler)
+{
+    InMemoryEventBus bus;
+    MockBitTorrentEngine bt(bus);
+    MockFetcherEngine fetcher(bus);
+    MockYouTubeEngine yt(bus);
+    MockEd2kEngine ed2k(bus);
+
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+
+    TransferScheduler scheduler(queue, manager, bus, &bt, &fetcher, &yt, &ed2k);
+
+    Transfer transfer;
+    transfer.id = "sched-005";
+    transfer.source = "magnet:?xt=urn:btih:test";
+    queue.enqueue(transfer);
+    scheduler.dispatch_next();
+
+    EXPECT_TRUE(scheduler.pause("sched-005"));
+    auto paused = bt.status("sched-005");
+    ASSERT_TRUE(paused.has_value());
+    EXPECT_EQ(*paused, TransferStatus::Paused);
+
+    EXPECT_TRUE(scheduler.resume("sched-005"));
+    auto resumed = bt.status("sched-005");
+    ASSERT_TRUE(resumed.has_value());
+    EXPECT_EQ(*resumed, TransferStatus::Running);
+}
+
+TEST(TransferScheduler, CancelThroughScheduler)
+{
+    InMemoryEventBus bus;
+    MockBitTorrentEngine bt(bus);
+    MockFetcherEngine fetcher(bus);
+    MockYouTubeEngine yt(bus);
+    MockEd2kEngine ed2k(bus);
+
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+
+    TransferScheduler scheduler(queue, manager, bus, &bt, &fetcher, &yt, &ed2k);
+
+    Transfer transfer;
+    transfer.id = "sched-006";
+    transfer.source = "magnet:?xt=urn:btih:test";
+    queue.enqueue(transfer);
+    scheduler.dispatch_next();
+
+    EXPECT_TRUE(scheduler.cancel("sched-006"));
+    EXPECT_EQ(scheduler.active_count(), 0u);
+}
+
+TEST(TransferScheduler, DispatchAllDrainsQueue)
+{
+    InMemoryEventBus bus;
+    MockBitTorrentEngine bt(bus);
+    MockFetcherEngine fetcher(bus);
+    MockYouTubeEngine yt(bus);
+    MockEd2kEngine ed2k(bus);
+
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+
+    TransferScheduler scheduler(queue, manager, bus, &bt, &fetcher, &yt, &ed2k);
+
+    for (int i = 0; i < 5; ++i)
+    {
+        Transfer transfer;
+        transfer.id = "sched-batch-" + std::to_string(i);
+        transfer.source = "https://example.com/file" + std::to_string(i) + ".zip";
+        queue.enqueue(transfer);
+    }
+
+    int count = scheduler.dispatch_all();
+
+    EXPECT_EQ(count, 5);
+    EXPECT_EQ(scheduler.active_count(), 5u);
+    EXPECT_EQ(queue.size(), 0u);
+}
+TEST(ExtendedTransferActions, DequeuePreservesRecordAndRemovesQueuedItem)
+{
+    InMemoryEventBus bus;
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+    TransferScheduler scheduler(queue, manager, bus, nullptr, nullptr, nullptr, nullptr);
+
+    Transfer transfer;
+    transfer.id = "dequeue-test";
+    transfer.owner_user_id = "owner";
+    transfer.source = "https://example.com/file.zip";
+    manager.enqueue(transfer);
+
+    ASSERT_EQ(queue.size(), 1u);
+    EXPECT_TRUE(scheduler.dequeue(transfer.id));
+    EXPECT_EQ(queue.size(), 0u);
+    EXPECT_EQ(scheduler.active_count(), 0u);
+    ASSERT_TRUE(repo.find_by_id(transfer.id));
+    EXPECT_EQ(repo.find_by_id(transfer.id)->status, TransferStatus::Paused);
+    EXPECT_FALSE(scheduler.dispatch_next());
+    EXPECT_FALSE(scheduler.dequeue(transfer.id));
+}
+
+TEST(ExtendedTransferActions, ForceStopSetsFailedAndRemovesActiveEngine)
+{
+    InMemoryEventBus bus;
+    MockFetcherEngine fetcher(bus);
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+    TransferScheduler scheduler(queue, manager, bus, nullptr, &fetcher, nullptr, nullptr);
+
+    Transfer transfer;
+    transfer.id = "force-stop-test";
+    transfer.source = "https://example.com/file.zip";
+    manager.enqueue(transfer);
+    ASSERT_TRUE(scheduler.dispatch_next());
+    ASSERT_EQ(scheduler.active_count(), 1u);
+
+    EXPECT_TRUE(scheduler.force_stop(transfer.id));
+    EXPECT_EQ(scheduler.active_count(), 0u);
+    EXPECT_FALSE(fetcher.status(transfer.id).has_value());
+    ASSERT_TRUE(repo.find_by_id(transfer.id));
+    EXPECT_EQ(repo.find_by_id(transfer.id)->status, TransferStatus::Failed);
+    EXPECT_FALSE(scheduler.force_stop(transfer.id));
+}
+
+TEST(ExtendedTransferActions, RestartResetsProgressAndRequeuesForDispatch)
+{
+    InMemoryEventBus bus;
+    MockFetcherEngine fetcher(bus);
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+    TransferScheduler scheduler(queue, manager, bus, nullptr, &fetcher, nullptr, nullptr);
+
+    Transfer transfer;
+    transfer.id = "restart-test";
+    transfer.source = "https://example.com/file.zip";
+    transfer.status = TransferStatus::Failed;
+    transfer.total_bytes = 123456;
+    transfer.error_message = "Previous failure";
+    repo.save(transfer);
+
+    ASSERT_TRUE(scheduler.restart(transfer.id));
+    ASSERT_TRUE(repo.find_by_id(transfer.id));
+    EXPECT_EQ(repo.find_by_id(transfer.id)->status, TransferStatus::Queued);
+    EXPECT_EQ(repo.find_by_id(transfer.id)->total_bytes, 0);
+    EXPECT_TRUE(repo.find_by_id(transfer.id)->error_message.empty());
+    EXPECT_EQ(queue.size(), 1u);
+    EXPECT_TRUE(scheduler.dispatch_next());
+    EXPECT_EQ(scheduler.active_count(), 1u);
+    EXPECT_EQ(repo.find_by_id(transfer.id)->status, TransferStatus::Running);
+    EXPECT_FALSE(scheduler.restart("missing-transfer"));
+}
+
+TEST(ExtendedTransferActions, ErrorMessagePersistsAcrossRepositoryOperations)
+{
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+
+    Transfer transfer;
+    transfer.id = "error-persistence-test";
+    transfer.error_message = "Force stopped";
+    repo.save(transfer);
+
+    auto loaded = repo.find_by_id(transfer.id);
+    ASSERT_TRUE(loaded);
+    EXPECT_EQ(loaded->error_message, "Force stopped");
+    repo.update_status(transfer.id, TransferStatus::Failed);
+    loaded = repo.find_by_id(transfer.id);
+    ASSERT_TRUE(loaded);
+    EXPECT_EQ(loaded->error_message, "Force stopped");
+}
+
+
+TEST(ExtendedTransferActions, RemoveDataDeletesOnlyVerifiedFetcherOutput)
+{
+    class OutputFetcher final : public MockFetcherEngine
+    {
+    public:
+        using MockFetcherEngine::MockFetcherEngine;
+        std::unordered_map<std::string, std::string> paths;
+        std::optional<std::string> output_path(const std::string& id) override
+        {
+            const auto it = paths.find(id);
+            if (it == paths.end()) return std::nullopt;
+            return it->second;
+        }
+    };
+
+    InMemoryEventBus bus;
+    OutputFetcher fetcher(bus);
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+    TransferScheduler scheduler(queue, manager, bus, nullptr, &fetcher, nullptr, nullptr);
+
+    const auto root = std::filesystem::temp_directory_path() / "tf-extended-removal-test";
+    std::filesystem::create_directories(root);
+    const auto owned = root / "owned.bin";
+    const auto unrelated = root / "unrelated.bin";
+    { std::ofstream file(owned); file << "owned"; }
+    { std::ofstream file(unrelated); file << "unrelated"; }
+
+    Transfer transfer;
+    transfer.id = "owned-fetch";
+    transfer.source = "https://example.com/owned.bin";
+    transfer.destination = root.string();
+    repo.save(transfer);
+    fetcher.paths[transfer.id] = owned.string();
+
+    EXPECT_TRUE(scheduler.remove_data(transfer.id));
+    EXPECT_FALSE(std::filesystem::exists(owned));
+    EXPECT_TRUE(std::filesystem::exists(unrelated));
+    EXPECT_TRUE(repo.find_by_id(transfer.id).has_value());
+
+    EXPECT_FALSE(scheduler.remove_data(transfer.id));
+    EXPECT_FALSE(scheduler.remove_data("unknown"));
+    std::filesystem::remove_all(root);
+}
+
+TEST(ExtendedTransferActions, RemoveDataRejectsSharedOutputsAndSymlinks)
+{
+    class OutputFetcher final : public MockFetcherEngine
+    {
+    public:
+        using MockFetcherEngine::MockFetcherEngine;
+        std::unordered_map<std::string, std::string> paths;
+        std::optional<std::string> output_path(const std::string& id) override
+        {
+            auto it = paths.find(id);
+            return it == paths.end() ? std::nullopt : std::optional(it->second);
+        }
+    };
+
+    InMemoryEventBus bus;
+    OutputFetcher fetcher(bus);
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+    TransferScheduler scheduler(queue, manager, bus, nullptr, &fetcher, nullptr, nullptr);
+
+    const auto root = std::filesystem::temp_directory_path() / "tf-extended-ownership-test";
+    std::filesystem::create_directories(root);
+    const auto shared = root / "shared.bin";
+    const auto link = root / "linked.bin";
+    { std::ofstream file(shared); file << "shared"; }
+    std::error_code ec;
+    std::filesystem::create_symlink(shared, link, ec);
+    ASSERT_FALSE(ec);
+
+    Transfer first;
+    first.id = "first";
+    first.source = "https://example.com/shared.bin";
+    repo.save(first);
+    Transfer second = first;
+    second.id = "second";
+    repo.save(second);
+
+    fetcher.paths[first.id] = shared.string();
+    fetcher.paths[second.id] = shared.string();
+    EXPECT_FALSE(scheduler.remove_data(first.id));
+    EXPECT_TRUE(std::filesystem::exists(shared));
+
+    fetcher.paths[second.id] = link.string();
+    EXPECT_FALSE(scheduler.remove_data(second.id));
+    EXPECT_TRUE(std::filesystem::exists(shared));
+
+    std::filesystem::remove_all(root);
+}
+
+TEST(TransferScheduler, PollRecordsStatsSnapshot)
+{
+    class StatsFetcher final : public MockFetcherEngine
+    {
+    public:
+        using MockFetcherEngine::MockFetcherEngine;
+
+        std::optional<TransferStats> stats(const std::string& id) override
+        {
+            if (!status(id)) return std::nullopt;
+            TransferStats value;
+            value.downloaded_bytes = finished ? 10000 : 4096;
+            value.uploaded_bytes = 256;
+            value.download_rate = 100;
+            value.num_seeds = 2;
+            value.num_peers = 4;
+            return value;
+        }
+
+        std::optional<TransferStatus> status(const std::string& id) override
+        {
+            return finished ? std::optional(TransferStatus::Completed) : MockFetcherEngine::status(id);
+        }
+
+        bool finished{false};
+    };
+
+    InMemoryEventBus bus;
+    StatsFetcher fetcher(bus);
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository transfers(db);
+    tf::infrastructure::persistence::SqliteStatsRepository stats(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(transfers, queue, bus);
+    TransferScheduler scheduler(queue, manager, bus, nullptr, &fetcher, nullptr, nullptr);
+    scheduler.configure_stats(stats, 300, 90);
+
+    Transfer transfer;
+    transfer.id = "snapshot-test";
+    transfer.owner_user_id = "snapshot-user";
+    transfer.source = "https://example.com/data.bin";
+    transfer.destination = "/downloads";
+    transfers.save(transfer);
+    queue.enqueue(transfer);
+
+    ASSERT_TRUE(scheduler.dispatch_next());
+    scheduler.poll();
+
+    const auto timeline = stats.transfer_timeline(transfer.id);
+    ASSERT_EQ(timeline.size(), 1);
+    EXPECT_EQ(timeline[0]["download_rate"].asDouble(), 100);
+    EXPECT_EQ(timeline[0]["seeds"].asInt(), 2);
+    EXPECT_EQ(timeline[0]["peers"].asInt(), 4);
+
+    const auto totals = stats.user_totals_by_year("snapshot-user");
+    ASSERT_EQ(totals.size(), 1);
+    EXPECT_EQ(totals[0]["downloaded"].asInt64(), 4096);
+    EXPECT_EQ(totals[0]["uploaded"].asInt64(), 256);
+
+    scheduler.poll();
+    EXPECT_EQ(stats.transfer_timeline(transfer.id).size(), 1);
+
+    // What arrived after the last periodic sample is counted when it ends.
+    fetcher.finished = true;
+    scheduler.poll();
+    scheduler.poll();
+    EXPECT_EQ(stats.transfer_timeline(transfer.id).size(), 2);
+    EXPECT_EQ(stats.user_totals_by_year("snapshot-user")[0]["downloaded"].asInt64(), 10000);
+}
+
+TEST(TransferLogger, CreatesFileAndReturnsLastTwoHundredLines)
+{
+    const auto directory = std::filesystem::temp_directory_path() /
+        ("tf-transfer-log-" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+    {
+        TransferLogger logger(directory);
+        for (int i = 0; i < 205; ++i)
+            logger.append("example-transfer", "Progress milestone " + std::to_string(i));
+
+        EXPECT_TRUE(std::filesystem::exists(directory / "example-transfer.log"));
+        const auto lines = logger.last_lines("example-transfer");
+        ASSERT_EQ(lines.size(), 200u);
+        EXPECT_NE(lines.front().find("Progress milestone 5"), std::string::npos);
+        EXPECT_NE(lines.back().find("Progress milestone 204"), std::string::npos);
+        EXPECT_TRUE(logger.log_path("../escape").empty());
+    }
+    std::filesystem::remove_all(directory);
+}
+
+TEST(TransferLogger, SchedulerRecordsStartedAndFailed)
+{
+    const auto directory = std::filesystem::temp_directory_path() /
+        ("tf-scheduler-log-" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+    TransferLogger logger(directory);
+    InMemoryEventBus bus;
+    MockFetcherEngine fetcher(bus);
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+    TransferScheduler scheduler(queue, manager, bus, nullptr, &fetcher, nullptr, nullptr);
+    scheduler.configure_logger(logger);
+
+    Transfer transfer;
+    transfer.id = "logged-transfer";
+    transfer.source = "https://example.com/file.zip";
+    manager.enqueue(transfer);
+    ASSERT_TRUE(scheduler.dispatch_next());
+    ASSERT_TRUE(scheduler.cancel(transfer.id));
+
+    const auto lines = logger.last_lines(transfer.id);
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_NE(lines[0].find("transfer.started"), std::string::npos);
+    EXPECT_NE(lines[1].find("Failed"), std::string::npos);
+    std::filesystem::remove_all(directory);
+}
+
+TEST(TransferLogger, PollRecordsProgressMilestonesOnlyOnce)
+{
+    class ProgressFetcher final : public MockFetcherEngine
+    {
+    public:
+        using MockFetcherEngine::MockFetcherEngine;
+        double progress_value = 0.0;
+        std::optional<TransferStats> stats(const std::string& id) override
+        {
+            if (!status(id)) return std::nullopt;
+            TransferStats stats;
+            stats.progress = progress_value;
+            return stats;
+        }
+    };
+
+    const auto directory = std::filesystem::temp_directory_path() /
+        ("tf-progress-log-" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+    TransferLogger logger(directory);
+    InMemoryEventBus bus;
+    ProgressFetcher fetcher(bus);
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+    TransferScheduler scheduler(queue, manager, bus, nullptr, &fetcher, nullptr, nullptr);
+    scheduler.configure_logger(logger);
+
+    Transfer transfer;
+    transfer.id = "progress-transfer";
+    transfer.source = "https://example.com/progress.zip";
+    manager.enqueue(transfer);
+    ASSERT_TRUE(scheduler.dispatch_next());
+
+    fetcher.progress_value = 0.25;
+    scheduler.poll();
+    scheduler.poll();
+    fetcher.progress_value = 0.35;
+    scheduler.poll();
+
+    const auto lines = logger.last_lines(transfer.id);
+    ASSERT_EQ(lines.size(), 4u);
+    EXPECT_NE(lines[1].find("Progress: 10%"), std::string::npos);
+    EXPECT_NE(lines[2].find("Progress: 20%"), std::string::npos);
+    EXPECT_NE(lines[3].find("Progress: 30%"), std::string::npos);
+    std::filesystem::remove_all(directory);
+}
+
+
+namespace
+{
+// A fetcher whose transfers end when the test says so.
+class ControlledFetcher final : public FetcherEngine
+{
+public:
+    void start(const Transfer& transfer) override { statuses[transfer.id] = TransferStatus::Running; started.push_back(transfer.id); }
+    void pause(const std::string& id) override { statuses[id] = TransferStatus::Paused; }
+    void resume(const std::string& id) override { statuses[id] = TransferStatus::Running; }
+    void cancel(const std::string& id) override { statuses.erase(id); }
+    std::optional<TransferStatus> status(const std::string& id) override
+    {
+        const auto it = statuses.find(id);
+        return it == statuses.end() ? std::nullopt : std::optional(it->second);
+    }
+    std::string error(const std::string&) override { return "disk full"; }
+    std::optional<std::string> output_path(const std::string& id) override { return "/files/" + id; }
+    void set_limits(const std::string& id, const TransferLimits& value) override { limits[id] = value; }
+
+    std::unordered_map<std::string, TransferStatus> statuses;
+    std::unordered_map<std::string, TransferLimits> limits;
+    std::vector<std::string> started;
+};
+
+class SchedulerPolicyTest : public ::testing::Test
+{
+protected:
+    SchedulerPolicyTest()
+    {
+        tf::infrastructure::persistence::SchemaManager::initialize(db);
+        scheduler.configure_settings(settings);
+    }
+    void add(const std::string& id, TransferStatus status = TransferStatus::Queued)
+    {
+        Transfer transfer;
+        transfer.id = id;
+        transfer.source = "https://example.com/" + id;
+        transfer.status = status;
+        if (status == TransferStatus::Queued) manager.enqueue(transfer);
+        else repo.save(transfer);
+    }
+    TransferStatus status(const std::string& id) { return repo.find_by_id(id)->status; }
+
+    InMemoryEventBus bus;
+    ControlledFetcher fetcher;
+    tf::infrastructure::persistence::SqliteDatabase db{":memory:"};
+    tf::infrastructure::persistence::SqliteTransferRepository repo{db};
+    tf::infrastructure::persistence::SqliteTransferSettingsRepository settings{db};
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager{repo, queue, bus};
+    TransferScheduler scheduler{queue, manager, bus, nullptr, &fetcher, nullptr, nullptr};
+};
+} // namespace
+
+TEST_F(SchedulerPolicyTest, LimitsRunningTransfersAndStartsTheNextWhenOneEnds)
+{
+    scheduler.configure_policy({.max_concurrent = 2});
+    for (const auto* id : {"a", "b", "c", "d"}) add(id);
+    scheduler.poll();
+    EXPECT_EQ(fetcher.started, (std::vector<std::string>{"a", "b"}));
+    EXPECT_EQ(status("c"), TransferStatus::Queued);
+    fetcher.statuses["a"] = TransferStatus::Completed;
+    scheduler.poll();
+    EXPECT_EQ(status("a"), TransferStatus::Completed);
+    EXPECT_EQ(repo.find_by_id("a")->output_path, "/files/a");
+    EXPECT_EQ(status("c"), TransferStatus::Running);
+    ASSERT_TRUE(scheduler.pause("b"));  // A paused transfer gives up its slot
+    scheduler.poll();
+    EXPECT_EQ(status("d"), TransferStatus::Running);
+}
+
+TEST_F(SchedulerPolicyTest, StartsEverythingWhenQueueingIsOff)
+{
+    scheduler.configure_policy({.queue_enabled = false, .max_concurrent = 1});
+    for (const auto* id : {"a", "b", "c"}) add(id);
+    scheduler.poll();
+    EXPECT_EQ(fetcher.started.size(), 3u);
+}
+
+TEST_F(SchedulerPolicyTest, RecordsTheEnginesFailureReason)
+{
+    add("a");
+    scheduler.poll();
+    fetcher.statuses["a"] = TransferStatus::Failed;
+    scheduler.poll();
+    EXPECT_EQ(status("a"), TransferStatus::Failed);
+    EXPECT_EQ(repo.find_by_id("a")->error_message, "disk full");
+}
+
+TEST_F(SchedulerPolicyTest, RestoresInterruptedTransfersAfterRestart)
+{
+    add("paused", TransferStatus::Paused);
+    add("running", TransferStatus::Running);
+    add("done", TransferStatus::Completed);
+    scheduler.restore();
+    scheduler.poll();
+    EXPECT_EQ(fetcher.started, std::vector<std::string>{"running"});
+    EXPECT_EQ(status("running"), TransferStatus::Running);
+    EXPECT_EQ(status("paused"), TransferStatus::Paused);
+    EXPECT_TRUE(scheduler.resume("paused"));
+    EXPECT_EQ(status("paused"), TransferStatus::Running);
+}
+
+TEST_F(SchedulerPolicyTest, AppliesDefaultAndPerTransferLimits)
+{
+    scheduler.configure_policy({.default_limits = {.max_download_rate = 1000, .max_connections = 50}});
+    add("a");
+    scheduler.save_settings("a", {.max_download_rate = 300});
+    scheduler.poll();
+    EXPECT_EQ(fetcher.limits["a"].max_download_rate, 300);
+    EXPECT_EQ(fetcher.limits["a"].max_connections, 50);
+    scheduler.save_settings("a", {});
+    EXPECT_EQ(fetcher.limits["a"].max_download_rate, 1000);
+    scheduler.configure_policy({.default_limits = {.max_download_rate = 7}});
+    EXPECT_EQ(fetcher.limits["a"].max_download_rate, 7);
+}
+
+TEST_F(SchedulerPolicyTest, RemovesCompletedTransfersWhenAsked)
+{
+    add("a");
+    add("b");
+    scheduler.save_settings("a", {.completion_activity = "remove"});
+    scheduler.poll();
+    fetcher.statuses["a"] = fetcher.statuses["b"] = TransferStatus::Completed;
+    scheduler.poll();
+    EXPECT_FALSE(repo.find_by_id("a"));
+    EXPECT_TRUE(repo.find_by_id("b"));
+    EXPECT_FALSE(settings.find("a"));
+}
+
+TEST_F(SchedulerPolicyTest, ExplainsDisabledProtocols)
+{
+    Transfer transfer;
+    transfer.id = "yt";
+    transfer.source = "https://youtu.be/jNQXAC9IVRw";
+    manager.enqueue(transfer);
+    add("a");
+    scheduler.poll();
+    EXPECT_EQ(status("yt"), TransferStatus::Failed);
+    EXPECT_NE(repo.find_by_id("yt")->error_message.find("YouTube is disabled"), std::string::npos);
+    EXPECT_EQ(status("a"), TransferStatus::Running);  // Not held up by the failure
+}
+
+TEST(TransferSource, IsClassifiedByWhatItPointsTo)
+{
+    const std::pair<const char*, SourceType> cases[] = {
+        {"magnet:?xt=urn:btih:x", SourceType::BitTorrent}, {"/uploads/a.torrent", SourceType::BitTorrent},
+        {"https://x.org/a.TORRENT?key=1", SourceType::BitTorrent}, {"https://x.org/get.php?id=5#.torrent", SourceType::BitTorrent},
+        {"https://x.org/get.php?file=a.torrent", SourceType::Fetch}, {"https://m.youtube.com/watch?v=1", SourceType::YouTube},
+        {"https://youtu.be/1", SourceType::YouTube}, {"https://notyoutube.com/a", SourceType::Fetch},
+        {"https://x.org/?u=youtube.com/watch", SourceType::Fetch}, {"ed2k://|file|a|1|x|/", SourceType::Ed2k},
+        {"ftp://x.org/a", SourceType::Fetch}};
+    for (const auto& [source, type] : cases) EXPECT_EQ(classify_source(source), type) << source;
+    EXPECT_EQ(as_torrent_source("https://x.org/get.php?id=5"), "https://x.org/get.php?id=5#.torrent");
+    EXPECT_EQ(as_torrent_source("https://x.org/a.torrent"), "https://x.org/a.torrent");
+    EXPECT_FALSE(is_remote_source("/etc/passwd"));
+    EXPECT_FALSE(is_remote_source("file:///etc/passwd"));
+}

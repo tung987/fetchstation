@@ -1,0 +1,28 @@
+<script>
+(async function(){
+const id={{json id}};
+try {
+  const response=await fetch('/api/transfers/'+encodeURIComponent(id)+'/timeline');
+  if(!response.ok)return;
+  const samples=await response.json();
+  function plot(canvasId,fields,colors){
+    const canvas=document.getElementById(canvasId);
+    if(!canvas||!samples.length)return;
+    const ctx=canvas.getContext('2d'),width=canvas.width,height=canvas.height;
+    const max=Math.max(1,...samples.flatMap(s=>fields.map(field=>s[field]||0)));
+    ctx.clearRect(0,0,width,height);
+    fields.forEach((field,index)=>{
+      ctx.beginPath();ctx.strokeStyle=colors[index];ctx.lineWidth=2;
+      samples.forEach((s,i)=>{
+        const x=samples.length===1?0:i*width/(samples.length-1);
+        const y=height-(s[field]||0)*height/max;
+        if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+      });
+      ctx.stroke();
+    });
+  }
+  plot('transfer-speed-chart',['download_rate','upload_rate'],['#397bcc','#3a9c78']);
+  plot('transfer-peers-chart',['seeds','peers'],['#397bcc','#3a9c78']);
+}catch(e){console.error('Unable to load transfer timeline',e);}
+})();
+</script>

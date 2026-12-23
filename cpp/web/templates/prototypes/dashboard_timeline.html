@@ -1,0 +1,14 @@
+<h1>Transfer Timeline</h1>
+<div class="timeline">
+{{#transfers}}
+  <div class="timeline-item timeline-{{status_class}}">
+    <div class="timeline-marker"></div>
+    <div class="timeline-content">
+      <div class="timeline-header"><span class="timeline-id">{{id}}</span><span class="status-badge status-{{status_class}}">{{status}}</span></div>
+      <div class="timeline-source">{{source}}</div>
+      <div class="timeline-dest">→ {{destination}}</div>
+    </div>
+  </div>
+{{/transfers}}
+{{^transfers}}<div class="timeline-empty">No transfers yet</div>{{/transfers}}
+</div>

@@ -1,0 +1,47 @@
+# FetchStation production deployment.
+# Build the executable locally before building the image.
+name: fetchstation
+services:
+  fetchstation:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${FS_PORT:-8080}:8080"
+      - "${FS_HTTPS_PORT:-8443}:8443"
+      # Incoming BitTorrent and eD2k connections.
+      - "6881:6881/tcp"
+      - "6881:6881/udp"
+      - "4662:4662/tcp"
+    # Named volumes persist data independently of the container lifecycle.
+    volumes:
+      - fetchstation_data:/var/lib/fetchstation
+      - fetchstation_logs:/var/lib/fetchstation/logs
+      - fetchstation_backups:/var/lib/fetchstation/backups
+      # Edit cpp/config.toml to customise application settings.
+      - ./config.toml:/etc/fetchstation/config.toml:ro
+      # Your own certificate; also set tls_certificate and tls_key in config.toml.
+      # - ./certs:/etc/fetchstation/certs:ro
+      # Uncomment to edit the pages in cpp/web without rebuilding the image.
+      # - ./web:/usr/local/share/fetchstation/web:ro
+    environment:
+      FS_CONFIG_PATH: "${FS_CONFIG_PATH:-/etc/fetchstation/config.toml}"
+      FS_HTTPS_PUBLIC_PORT: "${FS_HTTPS_PORT:-8443}"
+      TZ: "${TZ:-UTC}"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "${FS_LOG_MAX_SIZE:-10m}"
+        max-file: "${FS_LOG_MAX_FILES:-3}"
+    restart: unless-stopped
+
+volumes:
+  fetchstation_data:
+  fetchstation_logs:
+  fetchstation_backups:

@@ -1,0 +1,101 @@
+<div class="page-header"><div><h1>Transfers</h1><p class="page-subtitle">Manage your download queue</p></div><div class="page-actions"></div></div>
+
+<div class="add-panel">
+  <div class="add-panel-row">
+    <input type="text" id="add-source" placeholder="Magnet link, URL, or eD2k link..." aria-label="Transfer source" class="add-input">
+    <input type="text" id="add-destination" placeholder="Default folder" aria-label="Destination" class="add-input add-dest">
+    <select id="add-profile" class="add-input" aria-label="Transfer profile" hidden><option value="">No profile</option></select>
+    <button class="btn" onclick="window.open('/dir','tf-directory-browser')">Browse</button>
+    <script>
+    window.addEventListener('message', function(e) {
+      if (e.origin === window.location.origin && e.data && e.data.type === 'tf-directory-selected' && typeof e.data.path === 'string') {
+        document.getElementById('add-destination').value = e.data.path;
+      }
+    });
+    </script>
+    <button class="btn btn-primary" onclick="addTransfer()">Add Transfer</button>
+  </div>
+  <div class="add-panel-row add-panel-upload">
+    <label class="upload-label" for="torrent-file-input">
+      <span class="upload-icon">📁</span>
+      <span class="upload-text">Upload .torrent file</span>
+    </label>
+    <input type="file" id="torrent-file-input" accept=".torrent,application/x-bittorrent" multiple class="upload-input" onchange="uploadTorrent()">
+    <span id="upload-filename" class="upload-filename"></span>
+  </div>
+  <div id="add-toast" class="toast hidden"></div>
+</div>
+
+<div class="stats-bar stats-grid">
+  <div class="stat-card"><span class="stat-label">▶ Active</span><strong class="stat-value" data-stat="active" data-not-listed="0">{{active}}</strong></div>
+  <div class="stat-card"><span class="stat-label">⏳ Queued</span><strong class="stat-value" data-stat="queued" data-not-listed="0">{{queued}}</strong></div>
+  <div class="stat-card"><span class="stat-label">⏸ Paused</span><strong class="stat-value" data-stat="paused" data-not-listed="0">{{paused}}</strong></div>
+  <a href="/history" class="stat-card"><span class="stat-label">✓ Completed</span><strong class="stat-value" data-stat="completed" data-not-listed="{{finished_completed}}">{{completed}}</strong></a>
+  <a href="/history" class="stat-card"><span class="stat-label">⚠ Failed</span><strong class="stat-value" data-stat="failed" data-not-listed="{{finished_failed}}">{{failed}}</strong></a>
+</div>
+
+<div class="bulk-bar" id="bulk-bar">
+  <span id="bulk-count"></span>
+  <button class="btn btn-success btn-sm" onclick="bulkTransferAction('resume')">Start Selected</button>
+  <button class="btn btn-warning btn-sm" onclick="bulkTransferAction('pause')">Stop Selected</button>
+  <button class="btn btn-danger btn-sm" onclick="bulkTransferAction('delete')">Delete Selected</button>
+</div>
+<div class="transfer-list-controls"><button type="button" class="btn btn-sm" id="toggle-seeding" aria-pressed="true">Hide seeding</button></div>
+{{^transfers}}
+<div class="empty-state" role="status">
+  <span class="empty-state-icon">📥</span>
+  <h2>{{#has_finished}}No active transfers{{/has_finished}}{{^has_finished}}No transfers yet{{/has_finished}}</h2>
+  <p>Add a URL, magnet link, or torrent file to get started.</p>
+  {{#has_finished}}<p><a href="/history">See finished transfers in History</a></p>{{/has_finished}}
+</div>
+{{/transfers}}
+<div class="table-wrapper transfer-table-scroll" tabindex="0" role="region" aria-label="Transfer table, scroll horizontally for more columns and actions">
+<table class="transfer-table" id="dashboard-transfers">
+  <thead><tr>
+    <th aria-label="Reorder"></th>
+    <th aria-label="Transfer status"></th>
+    <th><input type="checkbox" id="select-all" aria-label="Select all transfers"></th>
+    <th class="sortable" data-sort="name" tabindex="0">Name<span class="sort-indicator"></span></th>
+    <th>Size</th>
+    <th>Progress</th>
+    <th>Speed</th>
+    <th>Seeds/Peers</th>
+    <th class="sortable" data-sort="status" tabindex="0">Status<span class="sort-indicator"></span></th>
+    <th>Actions</th>
+  </tr></thead>
+  <tbody>
+  {{#transfers}}
+    <tr data-transfer-id="{{id}}" class="transfer-row">
+      <td><span class="drag-handle" draggable="true" tabindex="0" title="Drag to reorder" aria-label="Drag to reorder">⠿</span></td>
+      <td><span class="status-light status-light--{{status_class}}" title="{{status}}" role="img" aria-label="Transfer status: {{status}}"></span></td>
+      <td><input type="checkbox" class="transfer-check" value="{{id}}" aria-label="Select transfer"></td>
+      <td class="transfer-name"><a href="/transfers/{{id}}">{{name}}</a></td>
+      <td class="size-cell">—</td>
+      <td><div class="progress-bar-container"><div class="progress-bar-fill" style="width:0%"></div></div><span class="progress-text">0.0%</span></td>
+      <td class="speed-cell">—</td>
+      <td class="peer-cell">—</td>
+      <td><span class="status-badge status-{{status_class}}">{{status}}</span></td>
+      <td class="transfer-actions">
+        {{#is_running}}
+        <button class="btn btn-warning btn-sm" onclick="transferControl('{{id}}','pause')">Pause</button>
+        <button class="btn btn-danger-outline btn-sm" onclick="transferControl('{{id}}','cancel')">Cancel</button>
+        <button class="btn btn-danger-outline btn-sm" onclick="transferControl('{{id}}','force-stop')">Force Stop</button>
+        {{/is_running}}
+        {{#is_paused}}
+        <button class="btn btn-success btn-sm" onclick="transferControl('{{id}}','resume')">Resume</button>
+        <button class="btn btn-danger-outline btn-sm" onclick="transferControl('{{id}}','cancel')">Cancel</button>
+        {{/is_paused}}
+        {{#is_queued}}
+        <button class="btn btn-success btn-sm" onclick="transferControl('{{id}}','resume')">Start</button>
+        <button class="btn btn-warning btn-sm" onclick="transferControl('{{id}}','dequeue')">DeQueue</button>
+        {{/is_queued}}
+        {{#can_restart}}<button class="btn btn-success btn-sm" onclick="transferControl('{{id}}','restart')">Restart</button>{{/can_restart}}
+        {{#can_wipe}}<button class="btn btn-warning btn-sm" onclick="transferControl('{{id}}','wipe')">Wipe &amp; Retry</button>{{/can_wipe}}
+        <button class="btn btn-danger btn-sm" onclick="deleteTransfer(this.closest('tr').dataset.transferId)">Delete</button>
+      </td>
+    </tr>
+  {{/transfers}}
+  </tbody>
+</table>
+</div>
+<script type="application/json" id="initial-transfer-stats">{{{stats_data}}}</script>

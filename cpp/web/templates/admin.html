@@ -1,0 +1,405 @@
+<div class="page-header">
+  <div><h1>Administration</h1><p class="page-subtitle">Users, sources and upkeep of this server, version {{version}}</p></div>
+  <a class="btn" href="/admin/settings">Server settings</a>
+</div>
+<div id="maintenance-banner" class="admin-banner" role="status" hidden>New transfers are blocked for maintenance. <a href="#maintenance">Change this</a></div>
+
+<div class="settings-layout">
+<nav class="settings-nav" id="admin-nav" aria-label="Administration sections">
+  <a href="#users"><span aria-hidden="true">👥</span>Users</a>
+  <a href="#rss"><span aria-hidden="true">📡</span>RSS feeds</a>
+  <a href="#folders"><span aria-hidden="true">📂</span>Watched folders</a>
+  <a href="#protocols"><span aria-hidden="true">🔌</span>Protocols</a>
+  <a href="#backups"><span aria-hidden="true">💾</span>Backups</a>
+  <a href="#maintenance"><span aria-hidden="true">🛠️</span>Maintenance</a>
+  <a href="#check"><span aria-hidden="true">🩺</span>System check <span class="badge badge-danger" id="check-count" hidden></span></a>
+  <a href="#logs"><span aria-hidden="true">📄</span>Transfer logs</a>
+</nav>
+<div class="settings-main">
+
+<section class="settings-panel" id="panel-users">
+  <header><h2>Users</h2><p>People who can sign in. Administrators see everything and can change this server.</p></header>
+  <ul class="admin-list" id="user-list">
+  {{#users}}
+    <li class="user-row" data-user-id="{{id}}" data-username="{{name}}" data-email="{{email}}" data-role="{{role}}">
+      <span class="avatar" aria-hidden="true"></span>
+      <div class="admin-item"><strong>{{name}}</strong>{{#is_self}} <small>(you)</small>{{/is_self}}<p>{{#email}}{{email}}{{/email}}{{^email}}No email address{{/email}}</p></div>
+      <span class="badge {{#is_admin}}badge-info{{/is_admin}}{{^is_admin}}badge-neutral{{/is_admin}}">{{#is_admin}}Administrator{{/is_admin}}{{^is_admin}}User{{/is_admin}}</span>
+      <div class="admin-buttons">
+        {{^is_self}}<a class="btn btn-sm" href="/messages?recipient={{id}}">Message</a>{{/is_self}}
+        <button type="button" class="btn btn-sm" data-edit{{#is_self}} data-self{{/is_self}}>Edit</button>
+        {{^is_self}}<button type="button" class="btn btn-sm btn-danger-outline" data-delete-user>Delete</button>{{/is_self}}
+      </div>
+    </li>
+  {{/users}}
+  </ul>
+  <form class="admin-add" id="user-form">
+    <h3>Add a user</h3>
+    <div class="admin-fields">
+      <label>Name <input id="new-username" required autocomplete="off"></label>
+      <label>Password <input id="new-password" type="password" required autocomplete="new-password"></label>
+      <label>Role <select id="new-role"><option value="User">User</option><option value="Admin">Administrator</option></select></label>
+      <button type="submit" class="btn btn-primary">Add user</button>
+    </div>
+  </form>
+</section>
+
+<section class="settings-panel" id="panel-rss" hidden>
+  <header><h2>RSS feeds</h2><p>Checked regularly for new items, which appear on the RSS page.</p></header>
+  <ul class="admin-list" data-empty="No feeds yet.">
+  {{#rss_feeds}}
+    <li><div class="admin-item">{{url}}</div><button type="button" class="btn btn-sm btn-danger-outline" data-url="{{url}}">Remove</button></li>
+  {{/rss_feeds}}
+  </ul>
+  <form class="admin-add" id="rss-form">
+    <h3>Add a feed</h3>
+    <div class="admin-fields two">
+      <label>Address <input id="rss-url-input" type="url" required pattern="https?://.+" title="An address that starts with http:// or https://" placeholder="https://example.com/feed.rss"></label>
+      <button type="submit" class="btn btn-primary">Add feed</button>
+    </div>
+  </form>
+</section>
+
+<section class="settings-panel" id="panel-folders" hidden>
+  <header><h2>Watched folders</h2><p>Torrent files placed in these folders on the server start by themselves.</p></header>
+  <ul class="admin-list" data-empty="No watched folders yet.">
+  {{#watch_dirs}}
+    <li><div class="admin-item">{{path}}</div><button type="button" class="btn btn-sm btn-danger-outline" data-path="{{path}}">Remove</button></li>
+  {{/watch_dirs}}
+  </ul>
+  <form class="admin-add" id="folder-form">
+    <h3>Add a folder</h3>
+    <div class="admin-fields two">
+      <label>Full path on the server <input id="watchdir-path-input" required pattern="/.*" title="A full path that starts with /" placeholder="/var/lib/fetchstation/watch"></label>
+      <button type="submit" class="btn btn-primary">Add folder</button>
+    </div>
+  </form>
+</section>
+
+<section class="settings-panel" id="panel-protocols" hidden>
+  <header><h2>Protocols</h2><p>What this server can download from. Change these in the configuration file, then restart the server.</p></header>
+  <ul class="admin-list">
+  {{#protocols}}
+    <li><span class="admin-item">{{name}}</span>{{#enabled}}<span class="badge badge-success">On</span>{{/enabled}}{{^enabled}}<span class="badge badge-neutral">Off</span>{{/enabled}}</li>
+  {{/protocols}}
+  </ul>
+</section>
+
+<section class="settings-panel" id="panel-backups" hidden>
+  <header class="with-action">
+    <div><h2>Backups</h2><p>Copies of the database: users, settings, transfers and statistics. Downloaded files are not included.</p></div>
+    <button type="button" class="btn btn-primary" id="backup-create">Create backup</button>
+  </header>
+  <ul class="admin-list" id="backup-list" data-empty="No backups yet."></ul>
+</section>
+
+<section class="settings-panel" id="panel-maintenance" hidden>
+  <header><h2>Maintenance</h2><p>Upkeep for the whole server.</p></header>
+  <div class="setting-row"><div class="setting-text"><label class="setting-label" for="accept-transfers">Accept new transfers</label><p>Turn this off before maintenance. Nobody can add transfers until it is on again.</p></div><div class="setting-control"><input type="checkbox" class="switch" id="accept-transfers" checked disabled></div></div>
+  <div class="setting-row"><div class="setting-text"><strong class="setting-label">Compact the database</strong><p>Frees disk space after many transfers were deleted.</p></div><div class="setting-control"><button type="button" class="btn" data-task="vacuum">Compact</button></div></div>
+  <div class="setting-row"><div class="setting-text"><strong class="setting-label">Delete old uploads</strong><p>Removes uploaded torrent files older than 24 hours.</p></div><div class="setting-control"><button type="button" class="btn" data-task="cleanup">Delete old uploads</button></div></div>
+  <div class="setting-row"><div class="setting-text"><strong class="setting-label">Reload page templates</strong><p>Reads the web pages from disk again.</p></div><div class="setting-control"><button type="button" class="btn" data-task="templates">Reload</button></div></div>
+  <div class="setting-row"><div class="setting-text"><strong class="setting-label">Reset statistics</strong><p>Deletes the recorded traffic of every user. This cannot be undone.</p></div><div class="setting-control"><button type="button" class="btn btn-danger-outline" data-task="reset-stats">Reset statistics</button></div></div>
+  <p id="maintenance-status" class="admin-status" role="status" hidden></p>
+</section>
+
+<section class="settings-panel" id="panel-check" hidden>
+  <header class="with-action">
+    <div><h2>System check</h2><p id="check-summary">Checking…</p></div>
+    <button type="button" class="btn" id="check-run">Check again</button>
+  </header>
+  <ul class="admin-list" id="admin-system-check"></ul>
+</section>
+
+<section class="settings-panel" id="panel-logs" hidden>
+  <header class="with-action">
+    <div><h2>Transfer logs</h2><p>What happened to each transfer, newest first.</p></div>
+    <button type="button" class="btn" id="logs-refresh">Refresh</button>
+  </header>
+  <ul class="admin-list logs" id="admin-log-files" data-empty="No logs yet."></ul>
+</section>
+
+</div>
+</div>
+
+<dialog id="user-dialog" class="admin-dialog" aria-labelledby="user-dialog-title">
+  <form id="user-edit">
+    <h2 id="user-dialog-title"></h2>
+    <label>Email <input id="edit-email" type="email" autocomplete="off"></label>
+    <label>Role <select id="edit-role"><option value="User">User</option><option value="Admin">Administrator</option></select></label>
+    <p id="edit-self" class="admin-hint" hidden>You cannot change your own role.</p>
+    <div class="admin-buttons"><button type="button" class="btn" id="edit-cancel">Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
+  </form>
+</dialog>
+<dialog id="log-dialog" class="admin-dialog wide" aria-labelledby="log-title">
+  <h2 id="log-title"></h2>
+  <pre id="admin-log-content" tabindex="0"></pre>
+  <form method="dialog" class="admin-buttons"><button class="btn">Close</button></form>
+</dialog>
+
+<style>
+.admin-banner{margin-bottom:var(--tf-space-4);padding:var(--tf-space-3) var(--tf-space-5);border-radius:var(--tf-radius-lg);background:var(--tf-warning-soft);color:var(--tf-warning-ink)}
+.admin-banner a{color:inherit;text-decoration:underline}
+.main-content>.page-header,.admin-banner{max-width:1080px}
+.settings-panel{overflow:hidden}
+.settings-panel>header.with-action{display:flex;align-items:center;justify-content:space-between;gap:var(--tf-space-4)}
+.with-action .btn{flex-shrink:0}
+.admin-list{margin:0;padding:0;list-style:none}
+.admin-list li{display:flex;align-items:center;gap:var(--tf-space-3);padding:var(--tf-space-3) var(--tf-space-6);border-bottom:1px solid var(--tf-border)}
+.admin-list:last-child li:last-child,.settings-panel>.setting-row:nth-last-child(2){border-bottom:0}
+.admin-list:empty::after{content:attr(data-empty);display:block;padding:var(--tf-space-6);text-align:center;color:var(--tf-text-muted)}
+.admin-item{flex:1;min-width:0;overflow-wrap:anywhere}
+.admin-item :is(p,small){margin:0;font-size:.8125rem;color:var(--tf-text-muted)}
+.admin-buttons{display:flex;justify-content:flex-end;gap:var(--tf-space-2)}
+.admin-list>li>.btn{flex-shrink:0}
+.admin-add{padding:var(--tf-space-5) var(--tf-space-6);background:var(--tf-bg-inset)}
+.admin-list:empty+.admin-add{border-top:1px solid var(--tf-border)}
+.admin-add h3{margin:0 0 var(--tf-space-3);font-size:.9375rem}
+.admin-fields{display:grid;grid-template-columns:1fr 1fr 150px auto;align-items:end;gap:var(--tf-space-3)}
+.admin-fields.two{grid-template-columns:1fr auto}
+.admin-fields label{margin:0}
+.admin-fields :is(input,select),.admin-dialog :is(input,select){display:block;width:100%;height:38px;margin-top:var(--tf-space-1);font-weight:400}
+.admin-fields .btn{height:38px}
+.admin-status{margin:0;padding:var(--tf-space-3) var(--tf-space-6);background:var(--tf-bg-inset);border-top:1px solid var(--tf-border);font-size:.875rem;color:var(--tf-text-secondary)}
+.logs button.log{all:unset;box-sizing:border-box;flex:1;display:flex;align-items:center;gap:var(--tf-space-3);cursor:pointer}
+.logs li:hover{background:var(--tf-bg-hover)}
+.logs .log:focus-visible{outline:2px solid var(--tf-border-focus);outline-offset:4px;border-radius:4px}
+.logs .meta{flex-shrink:0;font-size:.8125rem;color:var(--tf-text-muted)}
+.admin-dialog{width:min(440px,calc(100vw - 32px));padding:var(--tf-space-5);background:var(--tf-bg-surface);color:var(--tf-text);border:1px solid var(--tf-border);border-radius:var(--tf-radius-lg);box-shadow:var(--tf-shadow-lg)}
+.admin-dialog.wide{width:min(860px,calc(100vw - 32px))}
+.admin-dialog::backdrop{background:var(--tf-overlay)}
+.admin-dialog h2{font-size:1.0625rem;overflow-wrap:anywhere}
+.admin-dialog label{display:block;margin-bottom:var(--tf-space-3)}
+.admin-hint{font-size:.8125rem;color:var(--tf-text-muted)}
+#admin-log-content{margin:0 0 var(--tf-space-4);padding:var(--tf-space-4);max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--tf-bg-inset);border:1px solid var(--tf-border);border-radius:var(--tf-radius-md);font-size:.8125rem}
+@media(max-width:768px){
+  .admin-list li{flex-wrap:wrap;padding:var(--tf-space-3) var(--tf-space-4)}
+  .user-row .admin-buttons{width:100%}
+  .admin-add{padding:var(--tf-space-4)}
+  .admin-fields,.admin-fields.two{grid-template-columns:minmax(0,1fr)}
+  .settings-panel>header.with-action{flex-direction:column;align-items:flex-start}
+  .logs button.log{flex-wrap:wrap}
+}
+</style>
+<script>
+(function () {
+const $ = id => document.getElementById(id);
+const make = (tag, className, text) => {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text != null) element.textContent = text;
+  return element;
+};
+const when = value => new Date(value).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+
+async function call(url, method = 'GET', payload) {
+  const headers = {'X-FS-CSRF': getCsrfToken()};
+  if (payload) headers['Content-Type'] = 'application/json';
+  const response = await fetch(url, {method, headers, body: payload && JSON.stringify(payload)});
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(body.error || 'The server refused.');
+  return body;
+}
+
+// Changes one of the lists, then shows the page again with a message.
+async function change(url, method, payload, message) {
+  try {
+    await call(url, method, payload);
+    sessionStorage.setItem('tf-admin-message', message);
+    location.reload();
+  } catch (error) { showToast(error.message, 'error'); }
+}
+
+// ---- Sections
+function open() {
+  const links = [...$('admin-nav').children];
+  const wanted = links.find(link => link.hash === location.hash) || links[0];
+  for (const link of links) {
+    link.classList.toggle('active', link === wanted);
+    if (link === wanted) link.setAttribute('aria-current', 'true'); else link.removeAttribute('aria-current');
+    $('panel-' + link.hash.slice(1)).hidden = link !== wanted;
+  }
+}
+addEventListener('hashchange', open);
+open();
+
+// ---- Users
+document.querySelectorAll('.user-row .avatar').forEach(avatar => {
+  avatar.textContent = [...avatar.parentElement.dataset.username][0]?.toUpperCase() || '?';
+});
+let editing;
+$('user-list').addEventListener('click', event => {
+  const row = event.target.closest('.user-row'), button = event.target.closest('button');
+  if (!button) return;
+  const {userId, username, email, role} = row.dataset;
+  if ('deleteUser' in button.dataset) {
+    if (confirm(`Delete the user “${username}”? This cannot be undone.`))
+      change(`/admin/users/${encodeURIComponent(userId)}`, 'DELETE', undefined, `Deleted ${username}`);
+    return;
+  }
+  editing = row.dataset;
+  $('user-dialog-title').textContent = `Edit ${username}`;
+  $('edit-email').value = email;
+  $('edit-role').value = role;
+  $('edit-role').disabled = 'self' in button.dataset;
+  $('edit-self').hidden = !$('edit-role').disabled;
+  $('user-dialog').showModal();
+});
+$('edit-cancel').addEventListener('click', () => $('user-dialog').close());
+$('user-edit').addEventListener('submit', event => {
+  event.preventDefault();
+  $('user-dialog').close();
+  change(`/admin/users/${encodeURIComponent(editing.userId)}`, 'PUT', {email: $('edit-email').value.trim(), role: $('edit-role').value}, `Saved ${editing.username}`);
+});
+$('user-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const username = $('new-username').value.trim();
+  if (username) change('/admin/users', 'POST', {username, password: $('new-password').value, role: $('new-role').value}, `Added ${username}`);
+});
+
+// ---- Feeds and folders
+for (const [form, input, url, key] of [['rss-form', 'rss-url-input', '/admin/rss', 'url'], ['folder-form', 'watchdir-path-input', '/admin/watch-dirs', 'path']]) {
+  $(form).addEventListener('submit', event => {
+    event.preventDefault();
+    const value = $(input).value.trim();
+    change(url, 'POST', {[key]: value}, `Added ${value}`);
+  });
+  document.querySelectorAll(`button[data-${key}]`).forEach(button => button.addEventListener('click', () => {
+    if (confirm(`Remove ${button.dataset[key]}?`))
+      change(`${url}?${key}=${encodeURIComponent(button.dataset[key])}`, 'DELETE', undefined, `Removed ${button.dataset[key]}`);
+  }));
+}
+// Leave the lists truly empty, so that they show their text for that.
+document.querySelectorAll('.admin-list').forEach(list => { if (!list.children.length) list.replaceChildren(); });
+
+// ---- Backups
+async function loadBackups() {
+  try {
+    const {backups} = await call('/api/admin/backup/list');
+    $('backup-list').replaceChildren(...backups.sort((a, b) => b.filename.localeCompare(a.filename)).map(backup => {
+      const line = make('li'), item = make('div', 'admin-item'), buttons = make('div', 'admin-buttons');
+      const date = backup.timestamp.replace(/^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)$/, '$1-$2-$3 $4:$5:$6 UTC');
+      item.append(make('strong', '', date), make('p', '', formatBytes(backup.size)));
+      const download = make('a', 'btn btn-sm', 'Download'), restore = make('button', 'btn btn-sm btn-danger-outline', 'Restore');
+      download.href = '/api/admin/backup/' + encodeURIComponent(backup.filename);
+      restore.type = 'button';
+      restore.addEventListener('click', async () => {
+        if (!confirm(`Go back to the backup of ${date}? Everything recorded since then is lost.`)) return;
+        try {
+          await call('/api/admin/backup/restore', 'POST', {filename: backup.filename});
+          sessionStorage.setItem('tf-admin-message', 'Backup restored');
+          location.reload();
+        } catch (error) { showToast(error.message, 'error'); }
+      });
+      buttons.append(download, restore);
+      line.append(item, buttons);
+      return line;
+    }));
+  } catch (error) { showToast('Could not list the backups: ' + error.message, 'error'); }
+}
+$('backup-create').addEventListener('click', async event => {
+  event.target.disabled = true;
+  try { await call('/api/admin/backup/create', 'POST'); showToast('Backup created', 'success'); await loadBackups(); }
+  catch (error) { showToast(error.message, 'error'); }
+  event.target.disabled = false;
+});
+
+// ---- Maintenance
+function showLocked(locked) {
+  $('accept-transfers').checked = !locked;
+  $('maintenance-banner').hidden = !locked;
+}
+async function loadLock() {
+  try { showLocked((await call('/api/admin/maintenance')).locked); $('accept-transfers').disabled = false; }
+  catch (error) { report('Could not read whether new transfers are accepted.'); }
+}
+function report(text) {
+  $('maintenance-status').textContent = text;
+  $('maintenance-status').hidden = false;
+}
+$('accept-transfers').addEventListener('change', async event => {
+  const locked = !event.target.checked;
+  event.target.disabled = true;
+  try {
+    await call('/api/admin/maintenance/' + (locked ? 'lock' : 'unlock'), 'POST');
+    showLocked(locked);
+    report(locked ? 'New transfers are blocked.' : 'New transfers are accepted again.');
+  } catch (error) { showLocked(!locked); report(error.message); }
+  event.target.disabled = false;
+});
+const tasks = {
+  vacuum: {url: '/api/admin/maintenance/vacuum', done: () => 'The database is compact.'},
+  cleanup: {url: '/api/admin/maintenance/cleanup', ask: 'Delete uploaded torrent files older than 24 hours?', done: result => `${result.removed} old ${result.removed === 1 ? 'upload' : 'uploads'} deleted.`},
+  'reset-stats': {url: '/api/admin/maintenance/reset-stats', ask: 'Delete the recorded traffic of every user? This cannot be undone.', done: () => 'The statistics are empty.'},
+  templates: {url: '/api/admin/cache/flush', done: () => 'The pages are read from disk again.'}
+};
+document.querySelectorAll('[data-task]').forEach(button => button.addEventListener('click', async () => {
+  const task = tasks[button.dataset.task];
+  if (task.ask && !confirm(task.ask)) return;
+  button.disabled = true;
+  report('Working…');
+  try { report(task.done(await call(task.url, 'POST'))); }
+  catch (error) { report('That did not work: ' + error.message); }
+  button.disabled = false;
+}));
+
+// ---- System check
+async function loadCheck() {
+  $('check-run').disabled = true;
+  try {
+    const {checks} = await call('/api/admin/check');
+    const failed = checks.filter(check => !check.passed).length;
+    $('check-summary').textContent = failed ? `${failed} of ${checks.length} checks found a problem.` : `All ${checks.length} checks passed.`;
+    $('check-count').textContent = failed;
+    $('check-count').hidden = !failed;
+    $('admin-system-check').replaceChildren(...checks.sort((a, b) => a.passed - b.passed).map(check => {
+      const line = make('li'), item = make('div', 'admin-item');
+      const detail = check.detail.replace(/^(\d+) bytes/, (_, bytes) => formatBytes(Number(bytes)));
+      item.append(make('strong', '', check.name), make('p', '', detail));
+      line.append(item, make('span', 'badge ' + (check.passed ? 'badge-success' : 'badge-danger'), check.passed ? 'OK' : 'Problem'));
+      return line;
+    }));
+  } catch (error) { $('check-summary').textContent = 'The check did not run: ' + error.message; }
+  $('check-run').disabled = false;
+}
+$('check-run').addEventListener('click', loadCheck);
+
+// ---- Logs
+async function loadLogs() {
+  try {
+    const [{logs}, active, finished] = await Promise.all([
+      call('/api/admin/logs'), call('/api/transfers').catch(() => []), call('/api/transfers/history').catch(() => [])]);
+    const names = new Map([...active, ...finished].map(transfer => [transfer.id + '.log', transfer.name]));
+    $('admin-log-files').replaceChildren(...logs.sort((a, b) => b.modified - a.modified).map(log => {
+      const line = make('li'), button = make('button', 'log'), item = make('span', 'admin-item');
+      const name = names.get(log.name);
+      button.type = 'button';
+      item.append(make('strong', '', name || log.name));
+      if (name) item.append(make('p', '', log.name));
+      button.append(item, make('span', 'meta', `${formatBytes(log.size)} · ${when(log.modified)}`));
+      button.addEventListener('click', async () => {
+        try {
+          const text = (await call('/api/admin/logs/' + encodeURIComponent(log.name))).content;
+          $('log-title').textContent = name || log.name;
+          $('admin-log-content').textContent = text || 'This log is empty.';
+          $('log-dialog').showModal();
+        } catch (error) { showToast(error.message, 'error'); }
+      });
+      line.append(button);
+      return line;
+    }));
+  } catch (error) { showToast('Could not list the logs: ' + error.message, 'error'); }
+}
+$('logs-refresh').addEventListener('click', loadLogs);
+
+document.addEventListener('DOMContentLoaded', () => {
+  const message = sessionStorage.getItem('tf-admin-message');
+  sessionStorage.removeItem('tf-admin-message');
+  if (message) showToast(message, 'success');
+  loadBackups();
+  loadLock();
+  loadCheck();
+  loadLogs();
+});
+})();
+</script>

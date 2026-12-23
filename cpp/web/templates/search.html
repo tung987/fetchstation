@@ -1,0 +1,99 @@
+<h1>Torrent Search</h1>
+<form id="torrent-search-form" class="card">
+  <div class="search-row">
+    <input type="search" id="search-query" name="query" required maxlength="200" placeholder="Search torrents" aria-label="Search torrents">
+    <button type="submit">Search</button>
+  </div>
+  <fieldset><legend>Search engines</legend>
+    {{#engines}}<label><input type="checkbox" name="engines" value="{{.}}" checked> {{.}}</label>{{/engines}}
+  </fieldset>
+</form>
+<p id="search-status" role="status"></p>
+<div class="table-wrapper" id="search-table" hidden>
+  <table class="transfer-table">
+    <thead><tr><th>Name</th><th>Size</th><th>Seeds</th><th>Peers</th><th>Engine</th><th>Actions</th></tr></thead>
+    <tbody id="search-results"></tbody>
+  </table>
+</div>
+<script>
+const searchForm = document.getElementById('torrent-search-form');
+const searchStatus = document.getElementById('search-status');
+const searchResults = document.getElementById('search-results');
+function csrfToken() {
+    return document.querySelector('meta[name="csrf-token"]')?.content || '';
+}
+function addCell(row, value) {
+    const td = document.createElement('td');
+    td.textContent = String(value);
+    row.appendChild(td);
+}
+searchForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    searchResults.replaceChildren();
+    searchStatus.textContent = 'Searching...';
+    const query = document.getElementById('search-query').value;
+    const engines = [...searchForm.querySelectorAll('input[name="engines"]:checked')]
+        .map(input => input.value);
+    try {
+        const response = await fetch('/api/search', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-FS-CSRF': csrfToken()
+            },
+            body: JSON.stringify({query, engines})
+        });
+        const data = await response.json();
+        if (!response.ok) throw Error(data.error || 'Search failed');
+
+        for (const result of data.results) {
+            const row = document.createElement('tr');
+            addCell(row, result.name);
+            addCell(row, formatBytes(result.size));
+            addCell(row, result.seeds);
+            addCell(row, result.peers);
+            addCell(row, result.engine_name);
+
+            const actions = document.createElement('td');
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn btn-primary btn-sm';
+            button.textContent = 'Add Transfer';
+            button.addEventListener('click', async () => {
+                button.disabled = true;
+                try {
+                    const response = await fetch('/api/search/transfer', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-FS-CSRF': csrfToken()
+                        },
+                        body: JSON.stringify({
+                            url: result.magnet_or_download_url
+                        })
+                    });
+                    const data = await response.json();
+                    if (!response.ok) {
+                        throw Error(data.error || 'Could not add transfer');
+                    }
+                    button.textContent = 'Added';
+                } catch (error) {
+                    searchStatus.textContent = error.message;
+                    button.disabled = false;
+                }
+            });
+            actions.appendChild(button);
+            row.appendChild(actions);
+            searchResults.appendChild(row);
+        }
+        document.getElementById('search-table').hidden = !data.results.length;
+        searchStatus.textContent = data.results.length ? `${data.results.length} results` : 'Nothing found';
+        if (data.failed_engines?.length) {
+            searchStatus.textContent +=
+                `; unavailable: ${data.failed_engines.join(', ')}`;
+        }
+    } catch (error) {
+        searchStatus.textContent = error.message;
+    }
+});
+</script>

@@ -1,0 +1,37 @@
+<h1>Make Torrent</h1>
+<form id="torrent-maker">
+<label>Local file or directory <input name="path" required></label>
+<label>Tracker URL <input name="tracker_url" type="url"></label>
+<label>Piece length <select name="piece_length">
+<option value="0">Auto</option><option value="262144">256 KB</option>
+<option value="524288">512 KB</option><option value="1048576">1 MB</option>
+<option value="2097152">2 MB</option><option value="4194304">4 MB</option>
+</select></label>
+<label><input name="private" type="checkbox"> Private torrent</label>
+<label>Web seeds (one URL per line)<textarea name="web_seeds"></textarea></label>
+<label><input name="add_as_transfer" type="checkbox"> Add as transfer for seeding</label>
+<button type="submit">Create Torrent</button>
+</form><div id="maker-result" role="status"></div>
+<script>
+document.getElementById('torrent-maker').addEventListener('submit',async event=>{
+ event.preventDefault();const form=event.target;const values=new FormData(form);
+ const body={path:values.get('path'),tracker_url:values.get('tracker_url'),
+ piece_length:Number(values.get('piece_length')),private:values.has('private'),
+ web_seeds:values.get('web_seeds').split('\n').map(s=>s.trim()).filter(Boolean),
+ add_as_transfer:values.has('add_as_transfer')};
+ const output=document.getElementById('maker-result');
+ output.textContent='Creating torrent...';
+ try {
+  const response=await fetch('/api/maketorrent',{method:'POST',
+   headers:{'Content-Type':'application/json','X-FS-CSRF':document.querySelector('meta[name=csrf-token]')?.content||''},
+   body:JSON.stringify(body)});
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error||'Generation failed');
+  output.replaceChildren();
+  const info=document.createElement('p');
+  info.textContent=`${result.name} | ${result.size} bytes | ${result.pieces} pieces | ${result.info_hash}`;
+  const link=document.createElement('a');link.href=result.download_url;link.textContent='Download .torrent';
+  output.append(info,link);
+ }catch(error){output.textContent=error.message;}
+});
+</script>

@@ -1,0 +1,264 @@
+<h1>Profile</h1>
+<section><h2>Account</h2><p>Username: {{username}}</p><p>Role: {{role}}</p><p>Email: {{email}}</p></section>
+<section><h2>Transfers</h2><ul>
+{{#counts}}
+  <li>{{status}}: {{count}}</li>
+{{/counts}}
+</ul></section>
+<nav aria-label="Profile sections"><a href="#account-settings">Account</a> | <a href="#transfer-profiles">Transfer Profiles</a> | <a href="#profile-cookies">Cookies</a> | <a href="#display-settings">Display</a></nav>
+{{#has_profiles}}
+<section id="transfer-profiles" class="profile-section"><h2>Transfer Profiles</h2>
+{{#self}}
+<form id="transfer-profile-form" class="profile-form"><input type="hidden" id="profile-id">
+  <label class="form-group">Name <input id="profile-name" required maxlength="200"></label>
+  <label class="form-group">Destination <input id="profile-destination"></label>
+  <label class="form-group">Max upload rate <input id="profile-upload" type="number" min="0" value="0" required></label>
+  <label class="form-group">Max download rate <input id="profile-download" type="number" min="0" value="0" required></label>
+  <label class="form-group">Max connections <input id="profile-connections" type="number" min="0" value="50" required></label>
+  <label class="form-group">Seed ratio limit <input id="profile-ratio" type="number" min="0" step="any" value="0" required></label>
+  <button type="submit" class="btn btn-primary btn--lg">Save profile</button><button type="button" id="profile-clear" class="btn btn-ghost">New profile</button>
+</form>
+<p id="transfer-profile-message" role="status"></p>
+{{/self}}
+<ul id="transfer-profile-list">
+{{#profiles}}
+  <li>{{name}} ({{destination}}){{#self}} <button type="button" data-profile-id="{{id}}" class="btn btn-sm btn-ghost profile-edit">Edit</button> <button type="button" data-profile-id="{{id}}" class="btn btn-sm btn-danger-outline profile-delete">Delete</button>{{/self}}</li>
+{{/profiles}}
+</ul></section>
+{{#self}}
+<script>
+(async function() {
+ const form = document.getElementById('transfer-profile-form');
+ const list = document.getElementById('transfer-profile-list');
+ const status = document.getElementById('transfer-profile-message');
+ const fields = ['name','destination','upload','download','connections','ratio'];
+ const ids = ['name','destination','max_upload_rate','max_download_rate','max_connections','seed_ratio_limit'];
+ const csrf = () => document.querySelector('meta[name="csrf-token"]')?.content || '';
+ let profiles = [];
+ async function refresh() {
+   const response = await fetch('/api/profiles');
+   if (!response.ok) throw Error('Unable to load profiles');
+   profiles = await response.json();
+   list.replaceChildren();
+   profiles.forEach(p => {
+     const li = document.createElement('li');
+     li.append(document.createTextNode(p.name + ' (' + p.destination + ') '));
+     for (const action of ['Edit','Delete']) {
+       const button = document.createElement('button');
+       button.type = 'button'; button.textContent = action;
+       button.dataset.profileId = p.id;
+       button.className = 'btn btn-sm ' + (action === 'Delete' ? 'btn-danger-outline ' : 'btn-ghost ') + 'profile-' + action.toLowerCase();
+       li.append(button);
+     }
+     list.append(li);
+   });
+ }
+ function clear() { form.reset(); document.getElementById('profile-id').value = ''; }
+ document.getElementById('profile-clear').onclick = clear;
+ list.addEventListener('click', async e => {
+   const button = e.target.closest('button[data-profile-id]');
+   if (!button) return;
+   const p = profiles.find(p => p.id === button.dataset.profileId);
+   if (!p) return;
+   if (button.classList.contains('profile-edit')) {
+     document.getElementById('profile-id').value = p.id;
+     fields.forEach((field,i) => document.getElementById('profile-' + field).value = p[ids[i]]);
+   } else if (confirm('Delete profile ' + p.name + '?')) {
+     const response = await fetch('/api/profiles/' + encodeURIComponent(p.id), {method:'DELETE',headers:{'X-FS-CSRF':csrf()}});
+     status.textContent = response.ok ? 'Profile deleted' : 'Delete failed';
+     if (response.ok) { clear(); await refresh(); }
+   }
+ });
+ form.addEventListener('submit', async e => {
+   e.preventDefault();
+   const id = document.getElementById('profile-id').value;
+   const body = {};
+   fields.forEach((field,i) => body[ids[i]] = document.getElementById('profile-' + field).value);
+   for (const key of ['max_upload_rate','max_download_rate','max_connections','seed_ratio_limit']) body[key] = Number(body[key]);
+   const response = await fetch(id ? '/api/profiles/' + encodeURIComponent(id) : '/api/profiles', {
+     method:id ? 'PUT':'POST',headers:{'Content-Type':'application/json','X-FS-CSRF':csrf()},body:JSON.stringify(body)
+   });
+   status.textContent = response.ok ? 'Profile saved' : 'Save failed';
+   if (response.ok) { clear(); await refresh(); }
+ });
+ try { await refresh(); } catch(_) { status.textContent = 'Unable to load profiles'; }
+})();
+</script>
+{{/self}}
+{{/has_profiles}}
+{{#has_cookies}}
+<section id="profile-cookies" class="profile-section"><h2>Cookies</h2>
+{{#self}}
+<form id="cookie-form" class="profile-form">
+<input type="hidden" id="cookie-id">
+<label class="form-group">Name <input id="cookie-name" required maxlength="200"></label>
+<label class="form-group">Value <input id="cookie-value" required></label>
+<label class="form-group">Domain <input id="cookie-domain" required maxlength="253"></label>
+<button type="submit" class="btn btn-primary btn--lg">Save cookie</button>
+<button type="button" id="cookie-clear" class="btn btn-ghost">New cookie</button>
+</form><p id="cookie-message" role="status"></p>
+{{/self}}
+<ul id="cookie-list">
+{{#cookies}}
+  <li>{{name}} ({{domain}}){{#self}} <button type="button" data-cookie-id="{{id}}" class="btn btn-sm btn-ghost cookie-edit">Edit</button> <button type="button" data-cookie-id="{{id}}" class="btn btn-sm btn-danger-outline cookie-delete">Delete</button>{{/self}}</li>
+{{/cookies}}
+</ul></section>
+{{#self}}
+<script>
+(async function() {
+ const form = document.getElementById('cookie-form');
+ const list = document.getElementById('cookie-list');
+ const status = document.getElementById('cookie-message');
+ const csrf = () => document.querySelector('meta[name="csrf-token"]')?.content || '';
+ let cookies = [];
+
+ async function refresh() {
+   const response = await fetch('/api/cookies');
+   if (!response.ok) throw Error('Unable to load cookies');
+   cookies = await response.json();
+   list.replaceChildren();
+   cookies.forEach(c => {
+     const li = document.createElement('li');
+     li.append(document.createTextNode(c.name + ' (' + c.domain + ') '));
+     for (const action of ['Edit', 'Delete']) {
+       const button = document.createElement('button');
+       button.type = 'button';
+       button.textContent = action;
+       button.dataset.cookieId = c.id;
+       button.className = 'btn btn-sm ' + (action === 'Delete' ? 'btn-danger-outline ' : 'btn-ghost ') + 'cookie-' + action.toLowerCase();
+       li.append(button);
+     }
+     list.append(li);
+   });
+ }
+
+ function clear() {
+   form.reset();
+   document.getElementById('cookie-id').value = '';
+ }
+ document.getElementById('cookie-clear').onclick = clear;
+
+ list.addEventListener('click', async e => {
+   const button = e.target.closest('button[data-cookie-id]');
+   if (!button) return;
+   const c = cookies.find(c => c.id === button.dataset.cookieId);
+   if (!c) return;
+
+   if (button.classList.contains('cookie-edit')) {
+     document.getElementById('cookie-id').value = c.id;
+     for (const field of ['name', 'value', 'domain'])
+       document.getElementById('cookie-' + field).value = c[field];
+   } else if (confirm('Delete cookie ' + c.name + '?')) {
+     const response = await fetch('/api/cookies/' + encodeURIComponent(c.id), {
+       method: 'DELETE',
+       headers: {'X-FS-CSRF': csrf()}
+     });
+     status.textContent = response.ok ? 'Cookie deleted' : 'Delete failed';
+     if (response.ok) {
+       clear();
+       await refresh();
+     }
+   }
+ });
+
+ form.addEventListener('submit', async e => {
+   e.preventDefault();
+   const id = document.getElementById('cookie-id').value;
+   const body = {};
+   for (const field of ['name', 'value', 'domain'])
+     body[field] = document.getElementById('cookie-' + field).value;
+   const response = await fetch(
+     id ? '/api/cookies/' + encodeURIComponent(id) : '/api/cookies', {
+       method: id ? 'PUT' : 'POST',
+       headers: {'Content-Type': 'application/json', 'X-FS-CSRF': csrf()},
+       body: JSON.stringify(body)
+     });
+   status.textContent = response.ok ? 'Cookie saved' : 'Save failed';
+   if (response.ok) {
+     clear();
+     await refresh();
+   }
+ });
+
+ try {
+   await refresh();
+ } catch (_) {
+   status.textContent = 'Unable to load cookies';
+ }
+})();
+</script>
+{{/self}}
+{{/has_cookies}}
+{{#self}}
+<section id="display-settings" class="profile-section"><h2>Display</h2>
+<form id="display-form" class="profile-form">
+<label class="form-group">Rows per page <select id="display-rows"><option>10</option><option>25</option><option>50</option><option>100</option></select></label>
+<label class="form-group">Date format <select id="display-date"><option value="relative">Relative</option><option value="absolute">Absolute</option><option value="iso">ISO</option></select></label>
+<fieldset id="display-columns"><legend>Transfer columns</legend></fieldset>
+<label class="form-group">Theme <select id="display-theme"><option value="dark">Dark</option><option value="light">Light</option><option value="auto">Auto</option></select></label>
+<label class="form-group">Language <select id="display-language"><option value="en">English</option></select></label>
+<button type="submit" class="btn btn-primary btn--lg">Save display settings</button>
+</form><p id="display-message" role="status"></p></section>
+<script>
+(async () => {
+ const names = ['indicator','select','name','size','progress','speed','peers','status','actions'];
+ const columns = document.getElementById('display-columns');
+ for (const name of names) {
+   const label = document.createElement('label');
+   const input = document.createElement('input'); input.type = 'checkbox'; input.value = name; input.checked = true;
+   label.append(input, document.createTextNode(' ' + name + ' ')); columns.append(label);
+ }
+ const message = document.getElementById('display-message');
+ try {
+   const response = await fetch('/api/profile/display');
+   if (!response.ok) throw Error('Load failed');
+   const settings = await response.json();
+   for (const key of ['rows','date','theme','language'])
+     document.getElementById('display-' + key).value = settings[{rows:'rows_per_page',date:'date_format',theme:'theme',language:'language'}[key]];
+   columns.querySelectorAll('input').forEach(input => input.checked = !(settings.hidden_columns || []).includes(input.value));
+   const applied = ['light','dark','auto'].find(theme => document.body.classList.contains('theme-' + theme));
+   if (applied) document.getElementById('display-theme').value = applied;
+ } catch (_) { message.textContent = 'Unable to load display settings'; }
+ document.getElementById('display-form').addEventListener('submit', async event => {
+   event.preventDefault();
+   const value = id => document.getElementById('display-' + id).value;
+   const payload = {rows_per_page:Number(value('rows')),date_format:value('date'),theme:value('theme'),language:value('language'),
+     hidden_columns:Array.from(columns.querySelectorAll('input:not(:checked)'), input => input.value)};
+   try {
+     const response = await fetch('/api/profile/display', {method:'PUT',headers:{'Content-Type':'application/json','X-FS-CSRF':document.querySelector('meta[name="csrf-token"]')?.content || ''},body:JSON.stringify(payload)});
+     if (!response.ok) throw Error('Save failed');
+     document.body.classList.remove('theme-dark','theme-light','theme-auto'); document.body.classList.add('theme-' + payload.theme); localStorage.setItem('tf-theme', payload.theme);
+     message.textContent = 'Display settings saved';
+   } catch (_) { message.textContent = 'Unable to save display settings'; }
+ });
+})();
+</script>
+<section id="account-settings" class="profile-section"><h2>Change password</h2>
+<form id="profile-password-form" class="profile-form">
+<label class="form-group">Current password <input type="password" id="current-password" autocomplete="current-password" required></label>
+<label class="form-group">New password <input type="password" id="new-password" autocomplete="new-password" required></label>
+<label class="form-group">Confirm new password <input type="password" id="confirm-password" autocomplete="new-password" required></label>
+<button type="submit" class="btn btn-primary btn--lg">Change password</button>
+</form><p id="profile-password-message" role="status"></p></section>
+<script>
+document.getElementById('profile-password-form').addEventListener('submit', async function(e) {
+  e.preventDefault();
+  const message = document.getElementById('profile-password-message');
+  const current = document.getElementById('current-password').value;
+  const next = document.getElementById('new-password').value;
+  if (next !== document.getElementById('confirm-password').value) {
+    message.textContent = 'New passwords do not match'; return;
+  }
+  try {
+    const response = await fetch('/api/profile/password', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json',
+                'X-FS-CSRF': document.querySelector('meta[name="csrf-token"]').content},
+      body: JSON.stringify({current_password: current, new_password: next})
+    });
+    message.textContent = response.ok ? 'Password changed' : 'Password change failed';
+    if (response.ok) this.reset();
+  } catch (_) { message.textContent = 'Password change failed'; }
+});
+</script>
+{{/self}}

@@ -1,0 +1,27 @@
+<h1>Activity Log</h1>
+<form class="filter-form" method="get" action="/activity">
+  {{#is_admin}}<label>User <input name="user" value="{{user}}"></label>{{/is_admin}}
+  <label>Action <select name="action"><option value="">All actions</option>
+    {{#actions}}<option value="{{name}}"{{#selected}} selected{{/selected}}>{{name}}</option>{{/actions}}
+  </select></label>
+  <label>From <input type="date" name="start" value="{{start}}"></label>
+  <label>To <input type="date" name="end" value="{{end}}"></label>
+  <button type="submit">Filter</button>
+</form>
+<div class="table-wrapper"><table class="transfer-table">
+  <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Detail</th><th>IP</th></tr></thead>
+  <tbody>
+  {{#entries}}
+    <tr>
+      <td>{{time}}</td>
+      <td>{{actor}}</td>
+      <td>{{action}}</td>
+      <td class="long-text">{{#transfer_id}}<a href="/transfers/{{transfer_id}}">{{detail}}</a>{{/transfer_id}}{{^transfer_id}}{{detail}}{{/transfer_id}}</td>
+      <td>{{ip_address}}</td>
+    </tr>
+  {{/entries}}
+  {{^entries}}<tr><td colspan="5">No matching activity.</td></tr>{{/entries}}
+  </tbody>
+</table></div>
+{{#previous_page}}<a href="/activity?action={{action_query}}&amp;user={{user_query}}&amp;start={{start}}&amp;end={{end}}&amp;page={{previous_page}}">Previous</a>{{/previous_page}}
+{{#next_page}}<a href="/activity?action={{action_query}}&amp;user={{user_query}}&amp;start={{start}}&amp;end={{end}}&amp;page={{next_page}}">Next</a>{{/next_page}}

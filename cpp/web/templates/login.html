@@ -1,0 +1,51 @@
+<div class="login-container">
+  <div class="login-logo" aria-hidden="true">⇄</div>
+  <h1>FetchStation</h1>
+  <p class="subtitle">Transfer Control Server</p>
+  <form id="login-form" class="login-form">
+    <div class="form-group">
+      <label for="username">Username</label>
+      <input type="text" id="username" name="username" placeholder="{{username_placeholder}}" autocomplete="username" required>
+    </div>
+    <div class="form-group">
+      <label for="password">Password</label>
+      <input type="password" id="password" name="password" placeholder="{{password_placeholder}}" autocomplete="current-password" required>
+    </div>
+    <label><input type="checkbox" id="remember-me"> Remember me</label>
+    <button type="submit" class="btn btn-primary login-button">Sign In</button>
+  </form>
+  <div id="login-error" class="toast toast-error hidden"></div>
+  <p class="login-version">v{{version}}</p>
+</div>
+<script>
+(function() {
+  var form = document.getElementById('login-form');
+  if (!form) return;
+  form.addEventListener('submit', async function(e) {
+    e.preventDefault();
+    var errEl = document.getElementById('login-error');
+    errEl.className = 'toast toast-error hidden';
+    try {
+      var resp = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          username: document.getElementById('username').value,
+          password: document.getElementById('password').value,
+          remember_me: document.getElementById('remember-me').checked
+        })
+      });
+      var data = await resp.json();
+      if (data.session_id) {
+        window.location.href = '/';
+      } else {
+        errEl.textContent = data.error === 'authentication failed' ? 'Wrong username or password' : data.error || 'Login failed';
+        errEl.className = 'toast toast-error';
+      }
+    } catch(err) {
+      errEl.textContent = 'Network error';
+      errEl.className = 'toast toast-error';
+    }
+  });
+})();
+</script>

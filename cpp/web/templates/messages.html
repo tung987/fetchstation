@@ -1,0 +1,64 @@
+<div class="page-header">
+  <div><h1>Messages</h1><p class="page-subtitle">Between the users of this server</p></div>
+  <div class="page-actions"><button type="button" class="btn btn-primary" id="compose-open"{{^recipients}} disabled title="There are no other users to write to"{{/recipients}}>New message</button></div>
+</div>
+<form id="compose-message" class="card message-compose"{{^composing}} hidden{{/composing}}>
+  <h2>New message</h2>
+  <label>To <select id="message-recipient" required><option value="">Choose a user</option>{{#recipients}}<option value="{{id}}"{{#selected}} selected{{/selected}}>{{username}}</option>{{/recipients}}</select></label>
+  <label>Subject <input id="message-subject" required maxlength="200" value="{{new_subject}}"></label>
+  <label>Message <textarea id="message-body" required></textarea></label>
+  <div class="settings-actions">
+    <span id="message-status" role="status"></span>
+    <button type="button" class="btn btn-ghost" id="compose-close">Cancel</button>
+    <button type="submit" class="btn btn-primary">Send</button>
+  </div>
+</form>
+<nav class="tabs" aria-label="Message folders">
+  <a class="tab-link{{^sent}} active" aria-current="page{{/sent}}" href="/messages">Inbox{{#unread}} ({{unread}} unread){{/unread}}</a>
+  <a class="tab-link{{#sent}} active" aria-current="page{{/sent}}" href="/messages/sent">Sent</a>
+</nav>
+{{^messages}}
+<div class="empty-state" role="status">
+  <span class="empty-state-icon">{{#sent}}📤{{/sent}}{{^sent}}📭{{/sent}}</span>
+  <h2>{{#sent}}Nothing sent yet{{/sent}}{{^sent}}Your inbox is empty{{/sent}}</h2>
+  {{^recipients}}<p>There are no other users to write to yet.</p>{{/recipients}}
+</div>
+{{/messages}}
+{{#has_messages}}
+<ul class="message-list">
+{{#messages}}
+  <li><a{{#is_new}} class="unread"{{/is_new}} href="/messages/{{id}}">
+    <span class="avatar" aria-hidden="true">{{initial}}</span>
+    <span class="message-summary">
+      <span class="message-person">{{#sent}}To {{/sent}}{{person}}{{#is_new}} <span class="badge badge-info">New</span>{{/is_new}}{{#sent}} <span class="badge badge-neutral">{{#read}}Read{{/read}}{{^read}}Not read yet{{/read}}</span>{{/sent}}</span>
+      <span class="message-subject">{{subject}}</span>
+      <span class="message-preview">{{preview}}</span>
+    </span>
+    <time>{{time}}</time>
+  </a></li>
+{{/messages}}
+</ul>
+{{/has_messages}}
+
+<script>
+(function () {
+const form = document.getElementById('compose-message');
+document.getElementById('compose-open').addEventListener('click', () => { form.hidden = false; document.getElementById('message-recipient').focus(); });
+document.getElementById('compose-close').addEventListener('click', () => { form.hidden = true; });
+if (!form.hidden) document.getElementById('message-body').focus();
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const response = await fetch('/api/messages', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-FS-CSRF': getCsrfToken()},
+    body: JSON.stringify({
+      recipient_id: document.getElementById('message-recipient').value,
+      subject: document.getElementById('message-subject').value,
+      body: document.getElementById('message-body').value
+    })
+  }).catch(() => null);
+  if (response?.ok) location.href = '/messages/sent';
+  else document.getElementById('message-status').textContent = 'Could not send the message.';
+});
+})();
+</script>

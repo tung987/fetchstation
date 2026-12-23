@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{#csrf_token}}<meta name="csrf-token" content="{{csrf_token}}">{{/csrf_token}}
+  <title>{{title}}</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <meta name="tf-ws-path" content="/ws">
+</head>
+<body>
+{{> theme}}
+<div class="app-shell">
+  <nav class="nav-bar" aria-label="Main navigation">
+    <a href="/" class="logo">{{site_name}} <span class="version-badge">v{{version}}</span></a>
+    <input type="checkbox" id="nav-mobile-toggle" class="nav-mobile-toggle" aria-label="Show navigation">
+    <label for="nav-mobile-toggle" class="nav-hamburger" aria-label="Toggle navigation">☰</label>
+    <div class="nav-links">
+      <div class="nav-group">
+        <a href="/"{{#on_transfers}} class="active"{{/on_transfers}}>Transfers</a>
+        <a href="/dir"{{#on_files}} class="active"{{/on_files}}>Files</a>
+        <a href="/rss"{{#on_rss}} class="active"{{/on_rss}}>RSS</a>
+        <a href="/search"{{#on_search}} class="active"{{/on_search}}>Search</a>
+      </div>
+      <div class="nav-group">
+        <a href="/history"{{#on_history}} class="active"{{/on_history}}>History</a>
+        <a href="/messages"{{#on_messages}} class="active"{{/on_messages}}>Messages <span id="message-unread-badge"></span></a>
+        <a href="/activity"{{#on_activity}} class="active"{{/on_activity}}>Activity</a>
+        <a href="/stats"{{#on_stats}} class="active"{{/on_stats}}>Stats</a>
+      </div>
+      <div class="nav-dropdown">
+        <button type="button" class="nav-dropdown-trigger" aria-haspopup="true">Admin ▾</button>
+        <div class="dropdown-menu">
+          <a href="/admin"{{#on_admin}} class="active"{{/on_admin}}>Admin Panel</a>
+          <a href="/admin/settings"{{#on_settings}} class="active"{{/on_settings}}>Settings</a>
+          <a href="/admin/monitor"{{#on_monitor}} class="active"{{/on_monitor}}>Monitor</a>
+          <a href="/admin/monitor#processes">Processes</a>
+          <a href="/admin#maintenance">Maintenance</a>
+          <a href="/admin#backups">Backups</a>
+          <a href="/admin/settings#admin-links">Links</a>
+          <a href="/maketorrent"{{#on_maketorrent}} class="active"{{/on_maketorrent}}>Make Torrent</a>
+        </div>
+      </div>
+      <div class="nav-group nav-utilities">
+        <button type="button" class="btn btn-sm theme-toggle" id="toggle-theme" title="Toggle theme" aria-label="Toggle theme">🌓</button>
+        <button type="button" class="btn btn-sm" id="toggle-auto-refresh" aria-pressed="true">Auto-refresh: On</button>
+        {{#username}}<a class="nav-user" href="/profile">👤 {{username}}</a>{{/username}}
+        <button type="button" class="btn btn-sm" onclick="logout()">Logout</button>
+        <span class="sse-dot disconnected" title="Real-time connection status"></span>
+      </div>
+    </div>
+  </nav>
+  <div class="main-content">
+{{{content}}}
+  </div>
+  <footer class="app-footer"><span>FetchStation v{{version}}</span><span>·</span><span id="footer-uptime" aria-live="off">Uptime: loading…</span><span>·</span><a id="footer-info" href="/admin/settings#settings-about">System Info</a></footer>
+</div>
+<script>
+fetch('/api/admin/version').then(r => r.ok ? r.json() : Promise.reject()).then(v => {
+  const e = document.getElementById('footer-uptime');
+  if (e) {
+    const h = Math.floor(v.uptime_seconds / 3600);
+    e.textContent = 'Uptime: ' + Math.floor(h / 24) + 'd ' + h % 24 + 'h';
+  }
+}).catch(() => {
+  const e = document.getElementById('footer-uptime');
+  if (e) e.textContent = 'Uptime unavailable';
+  document.getElementById('footer-info').hidden = true;  // Only for administrators
+});
+</script>
+<script src="/js/sse-client.js"></script>
+<script>
+async function refreshMessageBadge() {
+  try {
+    const r = await fetch('/api/messages/unread');
+    if (!r.ok) return;
+    const d = await r.json();
+    const b = document.getElementById('message-unread-badge');
+    if (b) b.textContent = d.count ? '(' + d.count + ')' : '';
+  } catch (e) {}
+}
+refreshMessageBadge();
+setInterval(refreshMessageBadge, 30000);
+</script>
+{{{page_end}}}
+</body>
+</html>

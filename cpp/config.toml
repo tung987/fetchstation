@@ -1,0 +1,79 @@
+# FetchStation Configuration
+
+[server]
+# Listening interface and HTTP port.
+port = 8080
+host = "0.0.0.0"
+
+# HTTPS port; 0 turns HTTPS off.
+https_port = 8443
+
+# Send browsers from HTTP to HTTPS and refuse other requests on HTTP, except the
+# health check and those that a reverse proxy marks as HTTPS.
+https_redirect = true
+
+# Certificate chain and private key as PEM files. Without them, the server makes
+# its own certificate in the "tls" directory beside the database. Browsers warn
+# about that one, as nobody vouches for it.
+tls_certificate = ""
+tls_key = ""
+
+[database]
+# Persistent SQLite database file.
+path = "/var/lib/fetchstation/fetchstation.db"
+
+[security]
+# Password hashing parameters (Argon2id).
+argon2_iterations = 3
+argon2_memory_kb = 65536
+
+[protocols]
+# Enable or disable individual transfer engines.
+bittorrent_enabled = true
+http_enabled = true
+youtube_enabled = true
+ed2k_enabled = true
+
+# Port for incoming eD2k connections. Forward it on your router: without it,
+# clients that put you in their queue cannot call back.
+ed2k_port = 4662
+
+# eD2k servers used to find sources, as "host:port". Arrays must be on one line.
+# Without any, only links that name their own sources can be downloaded.
+# These are run by third parties, who see this server's address and the files it
+# asks for. Current lists: http://upd.emule-security.org/server.met
+ed2k_servers = ["176.123.5.89:4725", "91.208.162.87:4232", "85.121.5.137:4232", "77.42.68.79:4232"]
+
+[watch_directories]
+# Directories checked every 10 seconds for new .torrent files. A file that was
+# taken is renamed to *.added. More can be added in the web administration.
+paths = []
+
+[rss_feeds]
+# RSS or Atom feeds, read every 30 minutes. New items are downloaded only if
+# "RSS auto download" is on in the transfer settings.
+urls = []
+
+[scheduler]
+# Background scheduler polling interval in milliseconds.
+poll_interval_ms = 1000
+
+[paths]
+# Persistent downloads, application logs, and database backups.
+download_root = "/var/lib/fetchstation/downloads"
+
+# Uploaded .torrent files.
+upload_dir = "/var/lib/fetchstation/uploads"
+
+# Web pages: HTML templates, CSS and JavaScript. Found beside the program by
+# default. Changes to these files show up without a restart.
+# web_root = "/usr/local/share/fetchstation/web"
+
+# Saved torrent progress. Empty means a "resume" directory beside the database.
+state_dir = ""
+
+# Directory for transfer logs; writable by the container service user.
+log_directory = "/var/lib/fetchstation/logs"
+
+# Directory for SQLite database backups; writable by the service user.
+backup_dir = "/var/lib/fetchstation/backups"

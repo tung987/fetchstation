@@ -1,0 +1,339 @@
+{{> file_icons}}
+<div class="page-header">
+  <h1>Files</h1>
+  <input type="search" class="list-filter" id="file-filter" placeholder="Filter this folder" aria-label="Filter this folder" autocomplete="off">
+</div>
+
+<div id="folder-picker" class="folder-picker" hidden>
+  <span>Open the folder you want, then choose it.</span>
+  <button type="button" class="btn btn-primary" id="select-directory">Use this folder</button>
+</div>
+
+<section class="card list-card">
+  <header>
+    <nav aria-label="Breadcrumb">
+      <ol>
+        <li><a href="/dir">Downloads</a></li>
+        {{#crumbs}}<li><a href="/dir?path={{path}}">{{name}}</a></li>{{/crumbs}}
+      </ol>
+    </nav>
+    <span class="list-summary">{{summary}}</span>
+  </header>
+  <table class="list-table" id="files">
+    <thead><tr>
+      <th aria-sort="ascending"><button type="button" class="sort" data-sort="name">Name</button></th>
+      <th class="number"><button type="button" class="sort" data-sort="bytes">Size</button></th>
+      <th class="when"><button type="button" class="sort" data-sort="modified">Modified</button></th>
+      <th><span class="visually-hidden">Actions</span></th>
+    </tr></thead>
+    {{#has_parent}}
+    <tbody><tr class="up"><td colspan="4"><a class="item-name" href="/dir{{#parent}}?path={{parent}}{{/parent}}"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg><span>Parent folder</span></a></td></tr></tbody>
+    {{/has_parent}}
+    <tbody id="file-rows">
+    {{#entries}}
+      <tr data-name="{{name}}" data-bytes="{{bytes}}" data-modified="{{modified_at}}"{{#is_folder}} data-folder{{/is_folder}}{{^is_folder}} data-path="{{path}}" data-kind="{{kind}}"{{/is_folder}}>
+        <td>
+          <div class="item-name">
+            <svg class="icon icon-{{kind}}" aria-hidden="true"><use href="#icon-{{kind}}"/></svg>
+            <span>
+              {{#is_folder}}<a href="/dir?path={{path}}">{{name}}</a><small>{{item_count}} {{#one_item}}item{{/one_item}}{{^one_item}}items{{/one_item}}</small>{{/is_folder}}
+              {{^is_folder}}{{#is_media}}{{#can_manage}}<button type="button" class="play" data-play title="Play">{{name}}</button>{{/can_manage}}{{^can_manage}}{{name}}{{/can_manage}}{{/is_media}}{{^is_media}}{{name}}{{/is_media}}{{/is_folder}}
+              <small class="narrow">{{size}}{{#modified}} · {{modified}}{{/modified}}</small>
+            </span>
+          </div>
+        </td>
+        <td class="number">{{size}}</td>
+        <td class="when">{{modified}}</td>
+        <td class="item-buttons">
+          {{#can_manage}}
+          {{^is_folder}}<a class="icon-button" href="/api/files/download?path={{path}}" title="Download" aria-label="Download {{name}}"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>{{/is_folder}}
+          <button type="button" class="icon-button" data-menu title="More actions" aria-label="More actions for {{name}}" aria-haspopup="true"><svg class="icon" aria-hidden="true"><use href="#icon-more"/></svg></button>
+          <div class="file-menu" popover>
+            {{^is_folder}}
+            {{#is_media}}<button type="button" class="menu-item" data-play>Play</button>{{/is_media}}
+            {{#is_nfo}}<a href="/tools/nfo?file={{path}}">View NFO</a>{{/is_nfo}}
+            {{#is_sfv}}<button type="button" class="menu-item" data-check="{{path}}">Check files</button>{{/is_sfv}}
+            {{#is_archive}}<a href="/tools/uncomp?file={{path}}">Extract…</a>{{/is_archive}}
+            <a href="/tools/rename?file={{path}}">Rename…</a>
+            <a href="/tools/move?file={{path}}">Move…</a>
+            {{/is_folder}}
+            <button type="button" class="menu-item danger" data-delete="{{path}}">Delete…</button>
+          </div>
+          {{/can_manage}}
+        </td>
+      </tr>
+    {{/entries}}
+    </tbody>
+  </table>
+  <p class="empty-state" id="files-empty"{{#entries}} hidden{{/entries}}>This folder is empty.</p>
+</section>
+{{^can_manage}}<p class="files-note">To download or change your own files, open the transfer and choose its Files tab.</p>{{/can_manage}}
+
+<dialog id="video-dialog" class="video-dialog" aria-labelledby="video-title">
+  <header>
+    <h2 id="video-title"></h2>
+    <div><button type="button" class="btn btn-sm" data-step="-1">Previous</button> <button type="button" class="btn btn-sm" data-step="1">Next</button> <button type="button" class="btn btn-sm" data-stop>Close</button></div>
+  </header>
+  <video id="video" controls playsinline></video>
+  <p class="player-error" role="alert" hidden></p>
+</dialog>
+<section id="audio-bar" class="audio-bar" aria-label="Music player" hidden>
+  <div class="audio-name"><strong id="audio-title"></strong><p class="player-error" role="alert" hidden></p></div>
+  <audio id="audio" controls></audio>
+  <div class="audio-buttons"><button type="button" class="btn btn-sm" data-step="-1">Previous</button> <button type="button" class="btn btn-sm" data-step="1">Next</button> <button type="button" class="btn btn-sm" data-stop>Close</button></div>
+</section>
+
+<dialog id="check-dialog" class="check-dialog" aria-labelledby="check-title">
+  <h2 id="check-title">File check</h2>
+  <p id="check-summary"></p>
+  <ul id="check-list"></ul>
+  <form method="dialog"><button class="btn">Close</button></form>
+</dialog>
+
+<style>
+.folder-picker{display:flex;align-items:center;justify-content:space-between;gap:var(--tf-space-4);margin-bottom:var(--tf-space-4);padding:var(--tf-space-3) var(--tf-space-5);background:var(--tf-accent-soft);color:var(--tf-accent-ink);border-radius:var(--tf-radius-lg)}
+.folder-picker .btn{flex-shrink:0}
+.main-content .list-card nav{margin:0;min-width:0}
+.list-card ol{display:flex;flex-wrap:wrap;margin:0;padding:0;list-style:none;font-weight:600}
+.list-card li{overflow-wrap:anywhere}
+.list-card li+li::before{content:"/";margin:0 var(--tf-space-2);font-weight:400;color:var(--tf-text-muted)}
+.list-card li:last-child a{color:var(--tf-text)}
+.list-table .up td{height:44px}
+.file-menu{position:fixed;inset:auto;margin:0;min-width:160px;padding:var(--tf-space-1);background:var(--tf-bg-raised);color:var(--tf-text);border:1px solid var(--tf-border-strong);border-radius:var(--tf-radius-md);box-shadow:var(--tf-shadow-lg);text-align:left}
+.file-menu :is(a,.menu-item){display:block;width:100%;padding:var(--tf-space-2) var(--tf-space-3);border:0;border-radius:6px;background:none;color:inherit;font:inherit;font-size:.875rem;text-align:left;cursor:pointer}
+.file-menu :is(a,.menu-item):is(:hover,:focus-visible){background:var(--tf-bg-hover)}
+.file-menu .danger{color:var(--tf-danger-ink)}
+.files-note{margin-top:var(--tf-space-3);font-size:.8125rem;color:var(--tf-text-muted)}
+.check-dialog{width:min(560px,calc(100vw - 32px));padding:var(--tf-space-5);background:var(--tf-bg-surface);color:var(--tf-text);border:1px solid var(--tf-border);border-radius:var(--tf-radius-lg);box-shadow:var(--tf-shadow-lg)}
+.check-dialog::backdrop{background:var(--tf-overlay)}
+.check-dialog h2{font-size:1.0625rem}
+.check-dialog ul{margin:0 0 var(--tf-space-4);padding:0;list-style:none;max-height:50vh;overflow:auto}
+.check-dialog li{display:flex;justify-content:space-between;align-items:center;gap:var(--tf-space-3);padding:var(--tf-space-2) 0;border-top:1px solid var(--tf-border);overflow-wrap:anywhere}
+.check-dialog form{text-align:right}
+.play{padding:0;border:0;background:none;color:var(--tf-text);font:inherit;font-weight:600;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+.play:hover{color:var(--tf-accent)}
+tr.playing .play{color:var(--tf-accent)}
+tr.playing .play::before{content:"▶ "}
+.video-dialog{width:min(1100px,calc(100vw - 32px));max-width:none;padding:0;overflow:hidden;background:var(--tf-bg-surface);color:var(--tf-text);border:1px solid var(--tf-border);border-radius:var(--tf-radius-lg);box-shadow:var(--tf-shadow-lg)}
+.video-dialog::backdrop{background:rgb(0 0 0/.75)}
+.video-dialog header{display:flex;align-items:center;justify-content:space-between;gap:var(--tf-space-3);padding:var(--tf-space-3) var(--tf-space-4)}
+.video-dialog header div,.audio-buttons{flex-shrink:0;display:flex;gap:var(--tf-space-2)}
+.video-dialog h2{margin:0;font-size:1rem;overflow-wrap:anywhere}
+.video-dialog video{display:block;width:100%;aspect-ratio:16/9;max-height:calc(100vh - 140px);background:#000}
+.player-error{margin:0;color:var(--tf-danger-ink);font-size:.875rem}
+.video-dialog .player-error{padding:var(--tf-space-3) var(--tf-space-4)}
+.audio-bar{position:fixed;inset:auto 0 0;z-index:900;display:flex;align-items:center;gap:var(--tf-space-4);padding:var(--tf-space-3) var(--tf-space-5);background:var(--tf-bg-raised);border-top:1px solid var(--tf-border-strong);box-shadow:var(--tf-shadow-lg)}
+.audio-bar[hidden]{display:none}
+.audio-name{flex:1;min-width:0}
+.audio-name strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.audio-bar audio{flex:2;min-width:0;height:40px}
+body:has(.audio-bar:not([hidden])){padding-bottom:90px}
+@media(max-width:768px){
+  .video-dialog header{flex-direction:column;align-items:flex-start}
+  .audio-bar{flex-wrap:wrap;gap:var(--tf-space-2);padding:var(--tf-space-3) var(--tf-space-4)}
+  .audio-bar audio{order:3;flex:1 0 100%}
+  .audio-name{flex:1 0 100%}
+  body:has(.audio-bar:not([hidden])){padding-bottom:160px}
+}
+</style>
+<script>
+(function () {
+const $ = id => document.getElementById(id);
+const rows = [...$('file-rows').rows];
+
+async function post(route, payload) {
+  const response = await fetch(route, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-FS-CSRF': document.querySelector('meta[name=csrf-token]')?.content || ''},
+    body: JSON.stringify(payload)
+  });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || 'the server refused');
+  return result;
+}
+
+// Folders stay above files, whatever the order.
+let order = 'name', direction = 1;
+const names = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
+function sortRows() {
+  rows.sort((a, b) => ('folder' in b.dataset) - ('folder' in a.dataset) ||
+    direction * (order === 'name' ? 0 : a.dataset[order] - b.dataset[order]) ||
+    (order === 'name' ? direction : 1) * names.compare(a.dataset.name, b.dataset.name));
+  $('file-rows').append(...rows);
+}
+sortRows();
+document.querySelectorAll('[data-sort]').forEach(button => button.addEventListener('click', () => {
+  const key = button.dataset.sort;
+  direction = key === order ? -direction : key === 'name' ? 1 : -1;
+  order = key;
+  document.querySelectorAll('#files th').forEach(head => head.removeAttribute('aria-sort'));
+  button.parentElement.setAttribute('aria-sort', direction > 0 ? 'ascending' : 'descending');
+  sortRows();
+}));
+
+$('file-filter').addEventListener('input', event => {
+  const wanted = event.target.value.trim().toLowerCase();
+  for (const row of rows) row.hidden = !row.dataset.name.toLowerCase().includes(wanted);
+  $('files-empty').hidden = rows.some(row => !row.hidden);
+  $('files-empty').textContent = rows.length ? 'No names match.' : 'This folder is empty.';
+});
+
+// The menu opens under its button, or above it where there is no room.
+$('files').addEventListener('click', event => {
+  const button = event.target.closest('[data-menu]');
+  if (!button) return;
+  const menu = button.nextElementSibling, box = button.getBoundingClientRect();
+  menu.showPopover();
+  menu.style.left = Math.max(8, box.right - menu.offsetWidth) + 'px';
+  menu.style.top = (box.bottom + menu.offsetHeight + 8 < innerHeight ? box.bottom + 4 : Math.max(8, box.top - menu.offsetHeight - 4)) + 'px';
+  menu.querySelector('a, button').focus({focusVisible: event.detail === 0});
+});
+const closeMenu = () => document.querySelector('.file-menu:popover-open')?.hidePopover();
+addEventListener('scroll', closeMenu, {passive: true});
+addEventListener('resize', closeMenu);
+
+document.querySelectorAll('[data-delete]').forEach(button => button.addEventListener('click', async () => {
+  const row = button.closest('tr'), folder = 'folder' in row.dataset;
+  closeMenu();
+  if (!confirm(`Delete “${row.dataset.name}”${folder ? ' and everything in it' : ''}? This cannot be undone.`)) return;
+  try {
+    await post('/api/files/delete', {path: decodeURIComponent(button.dataset.delete), recursive: folder});
+    sessionStorage.setItem('tf-files-message', `Deleted ${row.dataset.name}`);
+    location.reload();
+  } catch (error) { showToast(`Could not delete ${row.dataset.name}: ${error.message}`, 'error'); }
+}));
+
+document.querySelectorAll('[data-check]').forEach(button => button.addEventListener('click', async () => {
+  closeMenu();
+  $('check-summary').textContent = 'Reading the files…';
+  $('check-list').replaceChildren();
+  $('check-dialog').showModal();
+  try {
+    const results = await post('/api/files/sfv-check', {sfv_path: decodeURIComponent(button.dataset.check)});
+    const good = results.filter(item => item.status === 'ok').length;
+    $('check-summary').textContent = !results.length ? 'The list names no files.' :
+      good === results.length ? 'All files are complete and correct.' : `${results.length - good} of ${results.length} files have a problem.`;
+    const labels = {ok: ['Correct', 'success'], fail: ['Damaged', 'danger'], missing: ['Missing', 'warning']};
+    for (const item of results) {
+      const line = document.createElement('li'), name = document.createElement('span'), badge = document.createElement('span');
+      name.textContent = item.file;
+      [badge.textContent, badge.className] = [labels[item.status][0], 'badge badge-' + labels[item.status][1]];
+      line.append(name, badge);
+      $('check-list').append(line);
+    }
+  } catch (error) { $('check-summary').textContent = 'The check did not work: ' + error.message; }
+}));
+
+// ---- Player: a window for videos, a bar for music. Both use the browser's own controls.
+const players = {video: $('video'), audio: $('audio')};
+let playing = null, subtitles = [];
+
+const fileUrl = (action, row) => `/api/files/${action}?path=${row.dataset.path}`;
+const errorOf = kind => players[kind].parentElement.querySelector('.player-error');
+
+function stop() {
+  for (const player of Object.values(players)) {
+    player.pause();
+    player.replaceChildren();
+    player.removeAttribute('src');
+    player.load();
+  }
+  subtitles.forEach(URL.revokeObjectURL);
+  subtitles = [];
+  playing?.classList.remove('playing');
+  playing = null;
+}
+function close() {
+  stop();
+  $('audio-bar').hidden = true;
+  if ($('video-dialog').open) $('video-dialog').close();
+}
+
+// The files that Previous and Next go through, in the order of the list
+const similar = row => rows.filter(other => !other.hidden && other.dataset.kind === row.dataset.kind);
+function neighbor(step) {
+  const list = similar(playing);
+  return list[list.indexOf(playing) + step];
+}
+
+function play(row) {
+  const kind = row.dataset.kind, player = players[kind];
+  stop();
+  playing = row;
+  row.classList.add('playing');
+  $(kind + '-title').textContent = row.dataset.name;
+  errorOf(kind).hidden = true;
+  $('audio-bar').hidden = kind !== 'audio';
+  if (kind === 'audio' && $('video-dialog').open) $('video-dialog').close();
+  if (kind === 'video' && !$('video-dialog').open) $('video-dialog').showModal();
+  for (const button of player.parentElement.querySelectorAll('[data-step]')) button.disabled = !neighbor(Number(button.dataset.step));
+  player.src = fileUrl('stream', row);
+  player.play().catch(() => {});  // Without permission to start by itself, it waits for a click.
+  if (kind === 'video') addSubtitles(row);
+}
+
+// Offers "Film.en.srt" and the like beside "Film.mp4". Browsers only read WebVTT, so SRT is converted.
+async function addSubtitles(row) {
+  const base = row.dataset.name.replace(/\.[^.]+$/, '').toLowerCase() + '.';
+  for (const file of rows) {
+    const name = file.dataset.name;
+    if (!file.dataset.path || !name.toLowerCase().startsWith(base) || !/\.(srt|vtt)$/i.test(name)) continue;
+    try {
+      const response = await fetch(fileUrl('download', file));
+      if (!response.ok) continue;
+      const bytes = await response.arrayBuffer();
+      let text;
+      try { text = new TextDecoder('utf-8', {fatal: true}).decode(bytes); }
+      catch { text = new TextDecoder('windows-1252').decode(bytes); }
+      if (playing !== row) return;
+      if (/\.srt$/i.test(name)) text = 'WEBVTT\n\n' + text.replace(/\r/g, '').replace(/(\d\d:\d\d),(\d{3})/g, '$1.$2');
+      const track = document.createElement('track'), language = name.slice(base.length).replace(/\.?[^.]+$/, '');
+      track.kind = 'subtitles';
+      track.label = language || 'Subtitles';
+      if (/^[a-z]{2,3}$/i.test(language)) {
+        track.srclang = language;
+        track.label = new Intl.DisplayNames([navigator.language || 'en'], {type: 'language'}).of(language);
+      }
+      track.src = URL.createObjectURL(new Blob([text], {type: 'text/vtt'}));
+      subtitles.push(track.src);
+      players.video.append(track);
+    } catch (error) { console.warn('Could not load subtitles', name, error); }
+  }
+}
+
+for (const [kind, player] of Object.entries(players)) {
+  player.addEventListener('error', () => {
+    if (!playing || !player.getAttribute('src')) return;
+    const link = document.createElement('a');
+    link.href = fileUrl('download', playing);
+    link.textContent = 'Download it';
+    errorOf(kind).replaceChildren('This browser cannot play this file. ', link, ' to play it in another program.');
+    errorOf(kind).hidden = false;
+  });
+}
+players.audio.addEventListener('ended', () => { const next = neighbor(1); if (next) play(next); });
+$('video-dialog').addEventListener('close', () => { if (playing?.dataset.kind === 'video') stop(); });
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-play], [data-step], [data-stop]');
+  if (!button) return;
+  closeMenu();
+  if ('play' in button.dataset) play(button.closest('tr'));
+  else if ('stop' in button.dataset) close();
+  else { const next = neighbor(Number(button.dataset.step)); if (next) play(next); }
+});
+
+// Opened from another page to choose a folder
+if (window.opener && !window.opener.closed) $('folder-picker').hidden = false;
+$('select-directory').addEventListener('click', () => {
+  if (!window.opener || window.opener.closed) return;
+  window.opener.postMessage({type: 'tf-directory-selected', path: {{json selected}}}, window.location.origin);
+  window.close();
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+  const message = sessionStorage.getItem('tf-files-message');
+  sessionStorage.removeItem('tf-files-message');
+  if (message) showToast(message, 'success');
+});
+})();
+</script>

@@ -1,0 +1,574 @@
+#pragma once
+
+#include "../../application/bittorrent_engine.hpp"
+#include "../../application/event_bus.hpp"
+#include "../http_client.hpp"
+
+#include <libtorrent/add_torrent_params.hpp>
+#include <libtorrent/alert_types.hpp>
+#include <libtorrent/load_torrent.hpp>
+#include <libtorrent/magnet_uri.hpp>
+#include <libtorrent/read_resume_data.hpp>
+#include <libtorrent/session.hpp>
+#include <libtorrent/settings_pack.hpp>
+#include <libtorrent/torrent_handle.hpp>
+#include <libtorrent/torrent_info.hpp>
+#include <libtorrent/torrent_status.hpp>
+#include <libtorrent/write_resume_data.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace tf::infrastructure::engines
+{
+
+// Sources are magnet links, local .torrent files, or http(s) links to one.
+//
+// With a state directory, progress is saved there so that torrents continue
+// after a restart without checking every piece again.
+class LibTorrentEngine final : public tf::application::BitTorrentEngine
+{
+public:
+    explicit LibTorrentEngine(tf::application::EventBus& event_bus,
+                              std::filesystem::path state_directory = {})
+        : event_bus_(event_bus), state_directory_(std::move(state_directory))
+    {
+        libtorrent::settings_pack settings;
+        settings.set_int(libtorrent::settings_pack::alert_mask,
+                         libtorrent::alert_category::status | libtorrent::alert_category::storage |
+                         libtorrent::alert_category::error);
+        settings.set_int(libtorrent::settings_pack::connections_limit, 500);
+        session_ = std::make_unique<libtorrent::session>(std::move(settings));
+        if (!state_directory_.empty())
+        {
+            std::error_code ignored;
+            std::filesystem::create_directories(state_directory_, ignored);
+        }
+    }
+
+    ~LibTorrentEngine() override
+    {
+        for (auto& [id, torrent] : torrents_) stop_fetch(torrent);
+        session_->pause();
+        for (auto& [id, torrent] : torrents_) request_save(torrent);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (saves_pending_ > 0 && std::chrono::steady_clock::now() < deadline)
+        {
+            session_->wait_for_alert(std::chrono::milliseconds(200));
+            handle_alerts();
+        }
+    }
+
+    void start(const tf::domain::Transfer& transfer) override
+    {
+        if (const auto it = torrents_.find(transfer.id); it != torrents_.end())
+        {
+            if (it->second.status == Status::Running || it->second.status == Status::Paused) return;
+            remove(it->second, false);
+            torrents_.erase(it);
+        }
+        auto& torrent = torrents_[transfer.id];
+        torrent.transfer = transfer;
+        // A completed transfer is only started again to continue seeding it.
+        torrent.completed = transfer.status == Status::Completed;
+        try
+        {
+            const auto& source = transfer.source;
+            if (auto saved = load_resume_data(transfer.id)) add(torrent, std::move(*saved));
+            else if (source.starts_with("magnet:")) add(torrent, libtorrent::parse_magnet_uri(source));
+            else if (source.starts_with("http://") || source.starts_with("https://")) begin_fetch(torrent);
+            else add(torrent, load_file(source));
+        }
+        catch (const std::exception& error) { torrent.pending_error = describe(error); }
+        publish(transfer.id, Event::Started);
+    }
+
+    void pause(const std::string& id) override
+    {
+        auto* torrent = find(id);
+        if (!torrent || torrent->status != Status::Running) return;
+        torrent->status = Status::Paused;
+        if (torrent->handle.is_valid())
+        {
+            torrent->handle.pause();
+            request_save(*torrent);
+        }
+        publish(id, Event::Paused);
+    }
+
+    void resume(const std::string& id) override
+    {
+        auto* torrent = find(id);
+        if (!torrent || torrent->status != Status::Paused) return;
+        torrent->status = Status::Running;
+        if (torrent->handle.is_valid()) torrent->handle.resume();
+        publish(id, Event::Resumed);
+    }
+
+    void cancel(const std::string& id) override
+    {
+        auto* torrent = find(id);
+        if (!torrent) return;
+        remove(*torrent, false);
+        torrent->status = Status::Failed;
+        delete_state(id);
+        publish(id, Event::Removed);
+    }
+
+    void forget(const tf::domain::Transfer& transfer) override
+    {
+        if (auto* torrent = find(transfer.id)) remove(*torrent, false);
+        torrents_.erase(transfer.id);
+        limits_.erase(transfer.id);
+        delete_state(transfer.id);
+    }
+
+    bool remove_data(const tf::domain::Transfer& transfer) override
+    {
+        auto* torrent = find(transfer.id);
+        if (!torrent || !torrent->handle.is_valid())
+        {
+            // Not loaded, so load it paused to learn which files it owns.
+            try
+            {
+                libtorrent::add_torrent_params params;
+                if (auto saved = load_resume_data(transfer.id)) params = std::move(*saved);
+                else if (transfer.source.ends_with(".torrent") && transfer.source.starts_with('/')) params = load_file(transfer.source);
+                else return transfer.status != Status::Completed;  // Nothing was downloaded
+                torrent = &torrents_[transfer.id];
+                torrent->transfer = transfer;
+                add(*torrent, std::move(params), true);
+            }
+            catch (const std::exception&) { torrents_.erase(transfer.id); return transfer.status != Status::Completed; }
+        }
+        // Without metadata, such as a magnet link still resolving, no files exist.
+        remove(*torrent, true);
+        torrents_.erase(transfer.id);
+        delete_state(transfer.id);
+        return true;
+    }
+
+    std::optional<tf::domain::TransferStatus> status(const std::string& id) override
+    {
+        const auto* torrent = find(id);
+        return torrent ? std::optional(torrent->status) : std::nullopt;
+    }
+
+    std::optional<tf::domain::TransferStats> stats(const std::string& id) override
+    {
+        const auto* torrent = find(id);
+        if (!torrent || torrent->status == Status::Failed) return std::nullopt;
+        return torrent->stats;
+    }
+
+    std::string error(const std::string& id) override
+    {
+        const auto* torrent = find(id);
+        return torrent ? torrent->error : "";
+    }
+
+    void set_limits(const std::string& id, const tf::domain::TransferLimits& limits) override
+    {
+        limits_[id] = limits;
+        if (auto* torrent = find(id)) apply_limits(*torrent);
+    }
+
+    bool seeding(const std::string& id) override
+    {
+        const auto* torrent = find(id);
+        return torrent && torrent->seeding;
+    }
+
+    void stop_seeding(const std::string& id) override
+    {
+        auto* torrent = find(id);
+        if (!torrent || !torrent->seeding) return;
+        torrent->seeding = false;
+        // Keep the resume data: it records which files belong to the torrent.
+        request_save(*torrent);
+        if (torrent->handle.is_valid()) torrent->handle.pause();
+        std::error_code ignored;
+        if (!state_directory_.empty()) std::filesystem::remove(state_file(id, ".seeding"), ignored);
+    }
+
+    bool should_resume_seeding(const std::string& id) override
+    {
+        std::error_code ignored;
+        return !state_directory_.empty() && std::filesystem::exists(state_file(id, ".seeding"), ignored);
+    }
+
+    std::vector<tf::application::TorrentFileEntry> files(const std::string& id) override
+    {
+        std::vector<tf::application::TorrentFileEntry> result;
+        const auto* torrent = find(id);
+        if (!torrent)
+        {
+            // Finished and unloaded; its saved state still lists the files.
+            const auto saved = load_resume_data(id);
+            if (!saved || !saved->ti) return result;
+            const auto& storage = saved->ti->layout();
+            const double progress = saved->have_pieces.all_set() ? 1.0 : 0.0;
+            for (const auto index : storage.file_range())
+                if (!storage.pad_file_at(index))
+                    result.push_back({storage.file_path(index), storage.file_size(index), progress, 4});
+            return result;
+        }
+        const auto info = torrent->handle.is_valid() ? torrent->handle.torrent_file() : nullptr;
+        if (!info) return result;
+        const auto& storage = info->layout();
+        const auto progress = torrent->handle.file_progress();
+        const auto priorities = torrent->handle.get_file_priorities();
+        for (int i = 0; i < storage.num_files(); ++i)
+        {
+            const auto index = libtorrent::file_index_t{i};
+            const auto position = static_cast<std::size_t>(i);
+            tf::application::TorrentFileEntry file;
+            file.name = storage.file_path(index);
+            file.size = storage.file_size(index);
+            file.progress = file.size > 0 && position < progress.size()
+                ? std::min(1.0, static_cast<double>(progress[position]) / file.size) : 0.0;
+            file.priority = position < priorities.size()
+                ? static_cast<int>(static_cast<std::uint8_t>(priorities[position])) : 4;
+            result.push_back(std::move(file));
+        }
+        return result;
+    }
+
+    bool set_file_priority(const std::string& id, int file_index, int priority) override
+    {
+        const auto* torrent = find(id);
+        if (!torrent || !torrent->handle.is_valid() || file_index < 0 ||
+            (priority != 0 && priority != 4 && priority != 7)) return false;
+        const auto info = torrent->handle.torrent_file();
+        if (!info || file_index >= info->num_files()) return false;
+        torrent->handle.file_priority(libtorrent::file_index_t{file_index},
+                                      libtorrent::download_priority_t{static_cast<std::uint8_t>(priority)});
+        return true;
+    }
+
+    std::vector<tf::application::TorrentPeer> hosts(const std::string& id) override
+    {
+        const auto* torrent = find(id);
+        if (!torrent || !torrent->handle.is_valid()) return {};
+        std::vector<libtorrent::peer_info> peers;
+        torrent->handle.get_peer_info(peers);
+        std::vector<tf::application::TorrentPeer> result;
+        result.reserve(peers.size());
+        for (const auto& peer : peers)
+        {
+            tf::application::TorrentPeer entry;
+            entry.ip = peer.remote_endpoint().address().to_string();
+            entry.client = peer.client;
+            entry.download_rate = peer.down_speed;
+            entry.upload_rate = peer.up_speed;
+            entry.progress = peer.progress;
+            entry.flags = std::to_string(static_cast<std::uint32_t>(peer.flags));
+            result.push_back(std::move(entry));
+        }
+        return result;
+    }
+
+    tf::application::TorrentScrape scrape(const std::string& id) override
+    {
+        const auto* torrent = find(id);
+        if (!torrent || !torrent->handle.is_valid()) return {};
+        const auto status = torrent->handle.status();
+        tf::application::TorrentScrape result;
+        result.complete = std::max(0, status.num_complete);
+        result.incomplete = std::max(0, status.num_incomplete);
+        const auto trackers = torrent->handle.trackers();
+        if (!trackers.empty()) result.tracker_url = trackers.front().url;
+        return result;
+    }
+
+    void poll() override
+    {
+        handle_alerts();
+        const auto now = std::chrono::steady_clock::now();
+        const bool save_due = now - last_save_ >= std::chrono::minutes(1);
+        if (save_due) last_save_ = now;
+        for (auto& [id, torrent] : torrents_)
+        {
+            if (torrent.fetch && torrent.fetch->done) finish_fetch(torrent);
+            if (torrent.status == Status::Running && !torrent.pending_error.empty())
+            {
+                fail(id, torrent, torrent.pending_error);
+                continue;
+            }
+            if (!torrent.handle.is_valid() || torrent.status == Status::Failed) continue;
+            update(id, torrent);
+            if (save_due && torrent.handle.need_save_resume_data()) request_save(torrent);
+        }
+    }
+
+    // Connect to a known peer directly, without waiting for a tracker.
+    void connect_peer(const std::string& id, const std::string& address, std::uint16_t port)
+    {
+        if (auto* torrent = find(id); torrent && torrent->handle.is_valid())
+            torrent->handle.connect_peer({libtorrent::make_address(address), port});
+    }
+
+    std::uint16_t listen_port() const { return session_->listen_port(); }
+
+private:
+    using Status = tf::domain::TransferStatus;
+    using Event = tf::domain::TransferEventType;
+
+    // A .torrent being downloaded from a web link
+    struct Fetch
+    {
+        std::atomic<bool> stop{false}, done{false};
+        std::string content, error;
+        std::thread thread;
+    };
+
+    struct Torrent
+    {
+        tf::domain::Transfer transfer;
+        libtorrent::torrent_handle handle;
+        Status status{Status::Running};
+        tf::domain::TransferStats stats;
+        std::string error, pending_error;
+        std::unique_ptr<Fetch> fetch;
+        bool completed{false}, seeding{false};
+    };
+
+    Torrent* find(const std::string& id)
+    {
+        const auto it = torrents_.find(id);
+        return it == torrents_.end() ? nullptr : &it->second;
+    }
+
+    static std::string describe(const std::exception& error)
+    {
+        return std::string("Cannot open torrent: ") + error.what();
+    }
+
+    static libtorrent::add_torrent_params load_buffer(const std::string& content)
+    {
+        return libtorrent::load_torrent_buffer(libtorrent::span<char const>(content.data(), static_cast<std::ptrdiff_t>(content.size())),
+                                               libtorrent::load_torrent_limits{});
+    }
+
+    static libtorrent::add_torrent_params load_file(const std::string& path)
+    {
+        std::ifstream file(path, std::ios::binary);
+        if (!file) throw std::runtime_error("file not found");
+        return load_buffer({std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()});
+    }
+
+    void add(Torrent& torrent, libtorrent::add_torrent_params params, bool paused = false)
+    {
+        params.save_path = torrent.transfer.destination;
+        // The scheduler decides what runs, so libtorrent's own queue must not
+        // restart a torrent the user paused.
+        params.flags &= ~(libtorrent::torrent_flags::auto_managed | libtorrent::torrent_flags::paused);
+        params.flags |= libtorrent::torrent_flags::duplicate_is_error;
+        if (paused || torrent.status == Status::Paused) params.flags |= libtorrent::torrent_flags::paused;
+        torrent.handle = session_->add_torrent(std::move(params));
+        apply_limits(torrent);
+    }
+
+    void apply_limits(Torrent& torrent)
+    {
+        const auto it = limits_.find(torrent.transfer.id);
+        if (it == limits_.end() || !torrent.handle.is_valid()) return;
+        const auto rate = [](std::int64_t value) {
+            return value > 0 ? static_cast<int>(std::min<std::int64_t>(value, std::numeric_limits<int>::max())) : -1;
+        };
+        torrent.handle.set_download_limit(rate(it->second.max_download_rate));
+        torrent.handle.set_upload_limit(rate(it->second.max_upload_rate));
+        torrent.handle.set_max_connections(it->second.max_connections > 0 ? std::max(2, it->second.max_connections) : -1);
+    }
+
+    void update(const std::string& id, Torrent& torrent)
+    {
+        const auto current = torrent.handle.status();
+        if (current.errc)
+        {
+            if (torrent.status == Status::Running) fail(id, torrent, current.errc.message());
+            return;
+        }
+        auto& stats = torrent.stats;
+        const auto previous = stats.downloaded_bytes;
+        stats.progress = current.progress;
+        stats.total_bytes = current.total_wanted;
+        stats.downloaded_bytes = current.total_wanted_done;
+        stats.uploaded_bytes = current.all_time_upload;
+        stats.download_rate = current.download_payload_rate;
+        stats.upload_rate = current.upload_payload_rate;
+        stats.num_seeds = current.num_seeds;
+        stats.num_peers = current.num_peers;
+        stats.eta_seconds = stats.download_rate > 0
+            ? static_cast<double>(stats.total_bytes - stats.downloaded_bytes) / stats.download_rate : -1.0;
+        stats.state = torrent.status == Status::Paused ? "paused" : state_name(current.state);
+
+        if (torrent.status == Status::Paused) return;
+        const bool finished = current.has_metadata && current.is_finished &&
+            (current.state == libtorrent::torrent_status::finished || current.state == libtorrent::torrent_status::seeding);
+        if (torrent.seeding)
+        {
+            const auto limits = limits_.find(id);
+            const double ratio = limits == limits_.end() ? 0 : limits->second.seed_ratio_limit;
+            const double size = static_cast<double>(std::max(current.all_time_download, current.total_wanted));
+            if (ratio > 0 && size > 0 && current.all_time_upload >= ratio * size) stop_seeding(id);
+        }
+        else if (finished && torrent.status == Status::Running)
+        {
+            torrent.status = Status::Completed;
+            request_save(torrent);
+            const auto limits = limits_.find(id);
+            torrent.seeding = limits == limits_.end() || limits->second.seed_on_complete;
+            if (!torrent.seeding) torrent.handle.pause();
+            else if (!state_directory_.empty()) std::ofstream(state_file(id, ".seeding"));
+            if (!torrent.completed) publish(id, Event::Completed);
+            torrent.completed = true;
+        }
+        else if (stats.downloaded_bytes != previous) publish(id, Event::ProgressUpdated);
+    }
+
+    static const char* state_name(libtorrent::torrent_status::state_t state)
+    {
+        switch (state)
+        {
+            case libtorrent::torrent_status::checking_files:
+            case libtorrent::torrent_status::checking_resume_data: return "checking files";
+            case libtorrent::torrent_status::downloading_metadata: return "fetching metadata";
+            case libtorrent::torrent_status::finished:
+            case libtorrent::torrent_status::seeding: return "seeding";
+            default: return "downloading";
+        }
+    }
+
+    void fail(const std::string& id, Torrent& torrent, const std::string& reason)
+    {
+        remove(torrent, false);
+        torrent.status = Status::Failed;
+        torrent.error = reason;
+        publish(id, Event::Failed);
+    }
+
+    void remove(Torrent& torrent, bool delete_files)
+    {
+        stop_fetch(torrent);
+        torrent.seeding = false;
+        if (torrent.handle.is_valid())
+            session_->remove_torrent(torrent.handle, delete_files ? libtorrent::session::delete_files : libtorrent::remove_flags_t{});
+        torrent.handle = {};
+    }
+
+    void begin_fetch(Torrent& torrent)
+    {
+        torrent.stats.state = "fetching torrent file";
+        torrent.fetch = std::make_unique<Fetch>();
+        torrent.fetch->thread = std::thread([fetch = torrent.fetch.get(), url = torrent.transfer.source] {
+            try
+            {
+                HttpRequest request;
+                request.url = url;
+                fetch->content = HttpClient::fetch(request, fetch->stop);
+            }
+            catch (const std::exception& error) { fetch->error = error.what(); }
+            fetch->done = true;
+        });
+    }
+
+    void finish_fetch(Torrent& torrent)
+    {
+        torrent.fetch->thread.join();
+        const auto fetch = std::move(torrent.fetch);
+        try
+        {
+            if (!fetch->error.empty()) throw std::runtime_error(fetch->error);
+            add(torrent, load_buffer(fetch->content));
+        }
+        catch (const std::exception& error) { torrent.pending_error = describe(error); }
+    }
+
+    static void stop_fetch(Torrent& torrent)
+    {
+        if (!torrent.fetch) return;
+        torrent.fetch->stop = true;
+        torrent.fetch->thread.join();
+        torrent.fetch.reset();
+    }
+
+    // Resume data
+
+    std::filesystem::path state_file(const std::string& id, const char* extension) const
+    {
+        return state_directory_ / (id + extension);
+    }
+
+    std::optional<libtorrent::add_torrent_params> load_resume_data(const std::string& id) const
+    {
+        if (state_directory_.empty()) return std::nullopt;
+        std::ifstream file(state_file(id, ".resume"), std::ios::binary);
+        if (!file) return std::nullopt;
+        const std::vector<char> content{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        libtorrent::error_code error;
+        auto params = libtorrent::read_resume_data(content, error);
+        return error ? std::nullopt : std::optional(std::move(params));  // Unreadable: start from the source
+    }
+
+    void request_save(Torrent& torrent)
+    {
+        if (state_directory_.empty() || !torrent.handle.is_valid()) return;
+        torrent.handle.save_resume_data(libtorrent::torrent_handle::save_info_dict);
+        ++saves_pending_;
+    }
+
+    void delete_state(const std::string& id)
+    {
+        if (state_directory_.empty()) return;
+        std::error_code ignored;
+        for (const auto* extension : {".resume", ".seeding"}) std::filesystem::remove(state_file(id, extension), ignored);
+    }
+
+    void handle_alerts()
+    {
+        std::vector<libtorrent::alert*> alerts;
+        session_->pop_alerts(&alerts);
+        for (const auto* alert : alerts)
+        {
+            if (const auto* saved = libtorrent::alert_cast<libtorrent::save_resume_data_alert>(alert))
+            {
+                --saves_pending_;
+                for (const auto& [id, torrent] : torrents_)
+                {
+                    if (torrent.handle != saved->handle) continue;
+                    const auto content = libtorrent::write_resume_data_buf(saved->params);
+                    // Replace atomically so a crash cannot leave half a file.
+                    const auto path = state_file(id, ".resume"), temporary = state_file(id, ".tmp");
+                    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+                    file.write(content.data(), static_cast<std::streamsize>(content.size()));
+                    file.close();
+                    std::error_code ignored;
+                    if (file) std::filesystem::rename(temporary, path, ignored);
+                    break;
+                }
+            }
+            else if (libtorrent::alert_cast<libtorrent::save_resume_data_failed_alert>(alert)) --saves_pending_;
+        }
+    }
+
+    void publish(const std::string& id, Event type)
+    {
+        event_bus_.publish({id, type, std::chrono::system_clock::now()});
+    }
+
+    tf::application::EventBus& event_bus_;
+    std::filesystem::path state_directory_;
+    std::map<std::string, Torrent> torrents_;
+    std::map<std::string, tf::domain::TransferLimits> limits_;
+    int saves_pending_{0};
+    std::chrono::steady_clock::time_point last_save_{std::chrono::steady_clock::now()};
+    std::unique_ptr<libtorrent::session> session_;
+};
+
+} // namespace tf::infrastructure::engines

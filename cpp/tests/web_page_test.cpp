@@ -1,0 +1,595 @@
+#include "infrastructure/web/admin_diagnostics_controller.hpp"
+#include <unistd.h>
+#include <sstream>
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+
+#include "infrastructure/web/templates.hpp"
+#include "infrastructure/web/make_torrent_controller.hpp"
+#include <libtorrent/bdecode.hpp>
+#include <filesystem>
+#include <fstream>
+#include "infrastructure/web/file_manager_controller.hpp"
+#include "infrastructure/web/static_assets.hpp"
+#include "infrastructure/web/event_websocket_controller.hpp"
+#include "infrastructure/web/shared_controller_base.hpp"
+#include "domain/transfer.hpp"
+#include "infrastructure/system_stats_collector.hpp"
+
+// Tests for the template engine and static asset serving.
+// These verify that templates produce real HTML content and that
+// static assets contain expected CSS/JS structures.
+
+using namespace tf::infrastructure::web;
+
+TEST(MakeTorrent, CreatesSingleFileWithTrackerAndPieceLength)
+{
+    namespace fs = std::filesystem;
+    auto root = fs::temp_directory_path() / "tf-maker-single";
+    fs::create_directories(root);
+    { std::ofstream file(root / "sample.bin", std::ios::binary); file << std::string(300000, 'a'); }
+    auto result = MakeTorrentController::create(root / "sample.bin", 262144,
+        "https://tracker.example/announce", true, {"https://seed.example/sample.bin"});
+    libtorrent::bdecode_node decoded;
+    libtorrent::error_code error;
+    libtorrent::bdecode(result.data.data(), result.data.data() + result.data.size(), decoded, error);
+    EXPECT_FALSE(error);
+    EXPECT_EQ(decoded.dict_find_string_value("announce"), "https://tracker.example/announce");
+    EXPECT_EQ(decoded.dict_find_dict("info").dict_find_int_value("private"), 1);
+    EXPECT_EQ(result.piece_length, 262144);
+    EXPECT_EQ(result.size, 300000);
+    EXPECT_EQ(result.pieces, 2);
+    EXPECT_EQ(result.hash.size(), 40u);
+    fs::remove_all(root);
+}
+
+TEST(MakeTorrent, CreatesDirectoryTorrent)
+{
+    namespace fs = std::filesystem;
+    auto root = fs::temp_directory_path() / "tf-maker-directory";
+    fs::create_directories(root);
+    { std::ofstream file(root / "one.txt"); file << "one"; }
+    { std::ofstream file(root / "two.txt"); file << "two"; }
+    auto result = MakeTorrentController::create(root, 0, "", false, {});
+    libtorrent::bdecode_node decoded;
+    libtorrent::error_code error;
+    libtorrent::bdecode(result.data.data(), result.data.data() + result.data.size(), decoded, error);
+    EXPECT_FALSE(error);
+    EXPECT_EQ(decoded.dict_find_dict("info").dict_find_list("files").list_size(), 2);
+    EXPECT_EQ(result.size, 6);
+    EXPECT_EQ(result.piece_length, 262144);
+    fs::remove_all(root);
+}
+
+TEST(SystemStatsCollector, ParsesLinuxCpuCounters)
+{
+    const auto cpu = tf::infrastructure::SystemStatsCollector::parse_cpu(
+        "cpu  100 20 30 400 10 5 3 2 0 0");
+    EXPECT_EQ(cpu["total"].asUInt64(), 570u);
+    EXPECT_EQ(cpu["idle"].asUInt64(), 410u);
+}
+
+TEST(SystemStatsCollector, ParsesLinuxMemoryInformation)
+{
+    const auto memory = tf::infrastructure::SystemStatsCollector::parse_memory(
+        "MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 250 kB\n");
+    EXPECT_EQ(memory["total_bytes"].asUInt64(), 1024000u);
+    EXPECT_EQ(memory["available_bytes"].asUInt64(), 256000u);
+    EXPECT_DOUBLE_EQ(memory["percent"].asDouble(), 75.0);
+}
+
+namespace
+{
+// A web root of its own, so that a test can write templates
+struct TemporaryWebRoot
+{
+    std::filesystem::path path = std::filesystem::temp_directory_path() / ("tf-web-root-test-" + std::to_string(::getpid()));
+    TemporaryWebRoot()
+    {
+        std::filesystem::remove_all(path);
+        std::filesystem::create_directories(path / "templates");
+        write("layout", "");
+        tf::infrastructure::web::WebFiles::set_root(path);
+    }
+    ~TemporaryWebRoot()
+    {
+        tf::infrastructure::web::WebFiles::set_root("");
+        std::filesystem::remove_all(path);
+    }
+    void write(const std::string& name, const std::string& text) const
+    {
+        std::ofstream(path / "templates" / (name + ".html")) << text;
+    }
+};
+}
+
+TEST(HtmlTemplates, FillsInValuesListsAndPartials)
+{
+    const TemporaryWebRoot web;
+    web.write("part", "[{{name}}]");
+    web.write("page", "{{name}} {{{name}}} {{json name}}"
+                      "{{#items}}({{label}} of {{name}}{{^last}},{{/last}}){{/items}}{{^items}}none{{/items}}"
+                      "{{#zero}}no{{/zero}}{{#words}}<{{.}}>{{/words}} {{> part}} const a = {b: {}}; ${{x: 1}}");
+    Json::Value data;
+    data["name"] = "<a href='x'>&\"";
+    data["zero"] = 0;
+    data["words"].append("one");
+    data["words"].append("two");
+    for (const bool last : {false, true})
+    {
+        Json::Value item;
+        item["label"] = last ? 2 : 1;
+        item["last"] = last;
+        data["items"].append(item);
+    }
+    const std::string safe = "&lt;a href=&#39;x&#39;&gt;&amp;&quot;";
+    EXPECT_EQ(tf::infrastructure::web::HtmlTemplates::render("page", data),
+              safe + " <a href='x'>&\" \"\\u003ca href='x'>&\\\"\"(1 of " + safe + ",)(2 of " + safe + ")<one><two> [" +
+              safe + "] const a = {b: {}}; ${{x: 1}}");
+}
+
+TEST(HtmlTemplates, ReportsMistakesAndNoticesChanges)
+{
+    using tf::infrastructure::web::HtmlTemplates;
+    const TemporaryWebRoot web;
+    web.write("missing", "{{typo}}");
+    web.write("open", "{{#a}}");
+    web.write("closed", "{{/a}}");
+    for (const auto* name : {"missing", "open", "closed", "no_such_file"})
+        EXPECT_THROW(HtmlTemplates::render(name, Json::objectValue), std::runtime_error) << name;
+
+    web.write("page", "old");
+    EXPECT_EQ(HtmlTemplates::render("page", Json::objectValue), "old");
+    web.write("page", "new");
+    std::filesystem::last_write_time(web.path / "templates/page.html",
+                                     std::filesystem::file_time_type::clock::now() + std::chrono::seconds(5));
+    EXPECT_EQ(HtmlTemplates::render("page", Json::objectValue), "new");
+    EXPECT_THROW(tf::infrastructure::web::WebFiles::set_root("/no/such/place"), std::runtime_error);
+}
+
+TEST(TemplateEngine, AdminTemplateKeepsAwkwardAddressesOutOfScripts)
+{
+    const auto html = TemplateEngine::admin_template("[]", "[]",
+        R"([{"url":"http://a/?x=');alert(1)//&y=\"z"}])", R"([{"path":"/tmp/it's"}])");
+    EXPECT_NE(html.find("data-url=\"http://a/?x=&#39;);alert(1)//&amp;y=&quot;z\""), std::string::npos);
+    EXPECT_NE(html.find("data-path=\"/tmp/it&#39;s\""), std::string::npos);
+}
+
+TEST(TemplateEngine, BaseTemplateProducesHtml)
+{
+    std::string html = TemplateEngine::base_template("Test Title", "<p>Hello</p>");
+
+    EXPECT_NE(html.find("<!DOCTYPE html>"), std::string::npos);
+    EXPECT_NE(html.find("<title>Test Title</title>"), std::string::npos);
+    EXPECT_NE(html.find("<p>Hello</p>"), std::string::npos);
+    EXPECT_NE(html.find("/css/style.css"), std::string::npos);
+}
+
+TEST(TemplateEngine, LoginTemplateHasForm)
+{
+    std::string html = TemplateEngine::login_template("Enter username", "Enter password");
+
+    EXPECT_NE(html.find("<!DOCTYPE html>"), std::string::npos);
+    EXPECT_NE(html.find("FetchStation"), std::string::npos);
+    EXPECT_NE(html.find("<form"), std::string::npos);
+    EXPECT_NE(html.find("name=\"username\""), std::string::npos);
+    EXPECT_NE(html.find("name=\"password\""), std::string::npos);
+    EXPECT_NE(html.find("type=\"submit\""), std::string::npos);
+    EXPECT_NE(html.find("Enter username"), std::string::npos);
+    EXPECT_NE(html.find("Enter password"), std::string::npos);
+}
+
+TEST(TemplateEngine, DashboardTemplateShowsTransfers)
+{
+    std::vector<std::string> ids = {"t1", "t2"};
+    std::vector<std::string> sources = {"magnet:?xt=urn:btih:abc", "https://example.com/file.zip"};
+    std::vector<std::string> dests = {"/downloads", "/downloads"};
+    std::vector<std::string> statuses = {"Running", "Queued"};
+
+    std::string html = TemplateEngine::dashboard_template(ids, sources, dests, statuses);
+
+    EXPECT_NE(html.find("Transfers"), std::string::npos);
+    EXPECT_NE(html.find("t1"), std::string::npos);
+    EXPECT_NE(html.find("t2"), std::string::npos);
+    EXPECT_NE(html.find("Running"), std::string::npos);
+    EXPECT_NE(html.find("Queued"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"active\" data-not-listed=\"0\">1<"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"queued\" data-not-listed=\"0\">1<"), std::string::npos);
+    EXPECT_NE(html.find("/js/sse-client.js"), std::string::npos);
+}
+
+TEST(TemplateEngine, DashboardControlsAndStatusLights)
+{
+    const auto html = TemplateEngine::dashboard_template(
+        {"t1", "t2"}, {"source1", "source2"}, {"/downloads", "/downloads"},
+        {"Running", "Finished"});
+
+    EXPECT_NE(html.find("status-light status-light--running"), std::string::npos);
+    EXPECT_NE(html.find("status-light status-light--finished"), std::string::npos);
+    EXPECT_NE(html.find("title=\"Running\""), std::string::npos);
+    EXPECT_NE(html.find("id=\"toggle-seeding\""), std::string::npos);
+    EXPECT_NE(html.find("Hide seeding"), std::string::npos);
+    EXPECT_NE(html.find("id=\"toggle-auto-refresh\""), std::string::npos);
+    EXPECT_NE(html.find("Auto-refresh: On"), std::string::npos);
+}
+
+TEST(StaticAssets, DashboardRefreshAndStatusLightFeatures)
+{
+    tf::infrastructure::web::StaticAssetServer assets;
+    const auto css = assets.serve_css();
+    const auto js = assets.serve_sse_client();
+
+    for (const auto* cls : {".status-light", ".status-light--stopped",
+                            ".status-light--red", ".status-light--yellow",
+                            ".status-light--green"})
+        EXPECT_NE(css.find(cls), std::string::npos);
+    EXPECT_NE(js.find("stats.num_seeds"), std::string::npos);
+    EXPECT_NE(js.find("updateStatusLight(row"), std::string::npos);
+    EXPECT_NE(js.find("applySeedingVisibility()"), std::string::npos);
+    EXPECT_NE(js.find("['finished', 'seeding']"), std::string::npos);
+    EXPECT_NE(js.find("localStorage.setItem(showSeedingKey"), std::string::npos);
+    EXPECT_NE(js.find("localStorage.setItem(autoRefreshKey"), std::string::npos);
+    EXPECT_NE(js.find("setInterval(() =>"), std::string::npos);
+    EXPECT_NE(js.find("}, 10000)"), std::string::npos);
+    EXPECT_NE(js.find("clearInterval(dashboardRefreshTimer)"), std::string::npos);
+}
+
+TEST(TemplateEngine, DashboardTemplateEmptyTransfers)
+{
+    std::string html = TemplateEngine::dashboard_template({}, {}, {}, {});
+
+    EXPECT_NE(html.find("Transfers"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"active\" data-not-listed=\"0\">0<"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"queued\" data-not-listed=\"0\">0<"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"completed\" data-not-listed=\"0\">0<"), std::string::npos);
+}
+
+TEST(TemplateEngine, AdminTemplateShowsUsers)
+{
+    std::string users_json = R"([{"username":"admin","role":"Admin"},{"username":"user1","role":"User"}])";
+    std::string protocols_json = R"([{"name":"BitTorrent","enabled":true}])";
+    std::string rss_json = R"([])";
+    std::string watch_json = R"([])";
+
+    std::string html = TemplateEngine::admin_template(users_json, protocols_json, rss_json, watch_json);
+
+    EXPECT_NE(html.find("Administration"), std::string::npos);
+    EXPECT_NE(html.find("admin"), std::string::npos);
+    EXPECT_NE(html.find("user1"), std::string::npos);
+    EXPECT_NE(html.find("BitTorrent"), std::string::npos);
+}
+
+TEST(TemplateEngine, TransferDetailHasNineTabsAndServerRenderedDetails)
+{
+    const std::string html = TemplateEngine::transfer_detail_template(
+        "transfer-123", "https://example.com/file", "/downloads", "Running",
+        "alice", "csrf-token", "2026-01-01 12:00 UTC", "alice");
+
+    for (const char* tab : {"details", "files", "stats", "hosts", "scrape", "charts", "log", "settings", "control"})
+    {
+        EXPECT_NE(html.find(std::string("data-tab=\"") + tab + "\""), std::string::npos) << tab;
+        EXPECT_NE(html.find(std::string("id=\"") + tab + "\" class=\"tab-section"), std::string::npos) << tab;
+    }
+    EXPECT_NE(html.find("data-transfer-id=\"transfer-123\""), std::string::npos);
+for (const char* chart : {"ratio-chart", "speed-history-chart", "peer-history-chart"})
+    EXPECT_NE(html.find(chart), std::string::npos) << chart;
+    EXPECT_NE(html.find("https://example.com/file"), std::string::npos);
+    EXPECT_NE(html.find("2026-01-01 12:00 UTC"), std::string::npos);
+    EXPECT_NE(html.find("<td>alice</td>"), std::string::npos);
+    EXPECT_NE(html.find("id=\"transfer-settings\""), std::string::npos);
+    EXPECT_NE(html.find("max-download-rate"), std::string::npos);
+    EXPECT_NE(html.find("max-upload-rate"), std::string::npos);
+    EXPECT_NE(html.find("max-connections"), std::string::npos);
+    EXPECT_NE(html.find("completion-activity"), std::string::npos);
+}
+
+TEST(StaticAssets, TransferTabsHaveStylesAndLazyLoadingFunctions)
+{
+    StaticAssetServer server;
+    const auto css = server.serve_css();
+    const auto js = server.serve_sse_client();
+    for (const char* selector : {".tab-nav", ".tab-link.active", ".tab-section.active",
+                                 ".progress-bar-container", ".progress-bar-fill",
+                                 ".stats-grid", ".stat-card", ".settings-form", ".control-actions",
+".chart-container", ".pie-chart", ".line-chart"})
+        EXPECT_NE(css.find(selector), std::string::npos) << selector;
+    for (const char* function : {"function switchTab(", "function loadTabData(",
+                                  "function formatBytes(", "function formatSpeed(",
+                                  "function formatETA(", "function updateStatsPanel(",
+                                  "function updateFilesPanel(", "function updateLogPanel(",
+                                  "function saveSettings("})
+        EXPECT_NE(js.find(function), std::string::npos) << function;
+    for (const char* feature : {"tabName === 'hosts'", "tabName === 'scrape'",
+                                "tabName === 'charts'", "hostsRefreshTimer",
+                                "speed-history-chart", "peer-history-chart", "ratio-chart"})
+        EXPECT_NE(js.find(feature), std::string::npos) << feature;
+}
+
+TEST(StaticAssets, CssContainsDesignSystem)
+{
+    StaticAssetServer server;
+    std::string css = server.serve_css();
+
+    EXPECT_NE(css.find(".nav-bar"), std::string::npos);
+    EXPECT_NE(css.find(".transfer-table"), std::string::npos);
+    EXPECT_NE(css.find(".status-badge"), std::string::npos);
+    EXPECT_NE(css.find(".login-container"), std::string::npos);
+    EXPECT_NE(css.find(".btn-primary"), std::string::npos);
+    EXPECT_NE(css.find(".add-panel"), std::string::npos);
+    EXPECT_NE(css.find(".admin-section"), std::string::npos);
+    EXPECT_NE(css.find(".sse-dot"), std::string::npos);
+}
+
+TEST(StaticAssets, JsSseClientHasEventSource)
+{
+    StaticAssetServer server;
+    std::string js = server.serve_sse_client();
+
+    EXPECT_NE(js.find("TransferEventStream"), std::string::npos);
+    EXPECT_NE(js.find("EventSource"), std::string::npos);
+    EXPECT_NE(js.find("connect()"), std::string::npos);
+    EXPECT_NE(js.find("subscribe(callback)"), std::string::npos);
+    EXPECT_NE(js.find("/api/events"), std::string::npos);
+    EXPECT_NE(js.find("status-badge"), std::string::npos);
+}
+
+TEST(SharedControllerBase, StatusToString)
+{
+    EXPECT_STREQ(SharedControllerBase::status_to_string(tf::domain::TransferStatus::Queued), "Queued");
+    EXPECT_STREQ(SharedControllerBase::status_to_string(tf::domain::TransferStatus::Running), "Running");
+    EXPECT_STREQ(SharedControllerBase::status_to_string(tf::domain::TransferStatus::Paused), "Paused");
+    EXPECT_STREQ(SharedControllerBase::status_to_string(tf::domain::TransferStatus::Completed), "Completed");
+    EXPECT_STREQ(SharedControllerBase::status_to_string(tf::domain::TransferStatus::Failed), "Failed");
+}
+
+TEST(SharedControllerBase, TemplateEngineSingleton)
+{
+    auto& engine1 = SharedControllerBase::get_template_engine();
+    auto& engine2 = SharedControllerBase::get_template_engine();
+    EXPECT_EQ(&engine1, &engine2);
+}
+TEST(StaticAssets, WebSocketClientReconnectsAndFallsBackToSse)
+{
+    StaticAssetServer assets;
+    const auto js = assets.serve_sse_client();
+    EXPECT_NE(js.find("new WebSocket("), std::string::npos);
+    EXPECT_NE(js.find("tf-ws-path"), std::string::npos);
+    EXPECT_NE(js.find("new EventSource(this.endpoint)"), std::string::npos);
+    EXPECT_NE(js.find("Math.min(1000 * 2 ** this.reconnectAttempts, 30000)"),
+              std::string::npos);
+    EXPECT_NE(js.find("case 'transfer_event'"), std::string::npos);
+}
+
+TEST(TemplateEngine, WebSocketEndpointIsAdvertisedOnAuthenticatedPages)
+{
+    const auto html = TemplateEngine::page_template("Transfers", "<p>Test</p>");
+    EXPECT_NE(html.find("name=\"tf-ws-path\" content=\"/ws\""),
+              std::string::npos);
+}
+
+
+TEST(WebSocketClientState, SubscriptionsFilterTransferEvents)
+{
+    WebSocketClientState state;
+
+    // An empty subscription set receives all transfer events.
+    EXPECT_TRUE(state.accepts("transfer-a"));
+    EXPECT_TRUE(state.accepts("transfer-b"));
+
+    state.subscribe("transfer-a");
+    EXPECT_TRUE(state.accepts("transfer-a"));
+    EXPECT_FALSE(state.accepts("transfer-b"));
+
+    state.subscribe("transfer-b");
+    EXPECT_TRUE(state.accepts("transfer-a"));
+    EXPECT_TRUE(state.accepts("transfer-b"));
+
+    state.unsubscribe("transfer-a");
+    EXPECT_FALSE(state.accepts("transfer-a"));
+    EXPECT_TRUE(state.accepts("transfer-b"));
+
+    state.unsubscribe("transfer-b");
+    EXPECT_TRUE(state.accepts("transfer-a"));
+    EXPECT_TRUE(state.accepts("transfer-b"));
+}
+
+TEST(WebSocketClientState, DuplicateSubscriptionsAreIdempotent)
+{
+    WebSocketClientState state;
+
+    state.subscribe("transfer-a");
+    state.subscribe("transfer-a");
+    EXPECT_EQ(state.subscribed_transfers.size(), 1u);
+
+    state.unsubscribe("transfer-a");
+    EXPECT_TRUE(state.subscribed_transfers.empty());
+
+    state.unsubscribe("transfer-a");
+    EXPECT_TRUE(state.subscribed_transfers.empty());
+}
+
+#include <fstream>
+#include <filesystem>
+#include <sstream>
+
+TEST(FileManagerSfv, ParsesCommentsWhitespaceAndFilenamesWithSpaces)
+{
+    std::istringstream input("; comment\n\nhello.txt 3610A686\r\nmy movie.mkv 00000000\n");
+    const auto entries = FileManagerController::parse_sfv(input);
+    ASSERT_EQ(entries.size(), 2u);
+    EXPECT_EQ(entries[0].name, "hello.txt");
+    EXPECT_EQ(entries[0].expected, 0x3610A686u);
+    EXPECT_EQ(entries[1].name, "my movie.mkv");
+    EXPECT_EQ(entries[1].expected, 0u);
+}
+
+TEST(FileManagerSfv, RejectsInvalidAndCorruptLines)
+{
+    for (const char* bad : {"hello.txt\n", "hello.txt GGGGGGGG\n",
+                             "hello.txt 1234\n", "hello.txt 123456789\n",
+                             "hello.txt FFFFFFFZ\n"})
+    {
+        std::istringstream input(bad);
+        EXPECT_THROW(FileManagerController::parse_sfv(input), std::invalid_argument);
+    }
+}
+
+TEST(FileManagerSfv, CalculatesKnownCrc32AndReportsMissingFile)
+{
+    const auto path = std::filesystem::temp_directory_path() / "tf-file-manager-crc-test.txt";
+    {
+        std::ofstream output(path, std::ios::binary);
+        output << "hello";
+    }
+    ASSERT_EQ(FileManagerController::file_crc32(path), 0x3610A686u);
+    std::filesystem::remove(path);
+    EXPECT_FALSE(FileManagerController::file_crc32(path).has_value());
+}
+
+TEST(TemplateEngine, TorrentUploadSupportsMultipleFiles)
+{
+    const auto html = TemplateEngine::dashboard_template({}, {}, {}, {});
+    EXPECT_NE(html.find("id=\"torrent-file-input\""), std::string::npos);
+    EXPECT_NE(html.find("multiple class=\"upload-input\""), std::string::npos);
+}
+
+TEST(TemplateEngine, MetadataDownloadOnlyForBitTorrentSources)
+{
+    for (const auto& source : {"magnet:?xt=urn:btih:abc", "/tmp/example.torrent"})
+    {
+        const auto html = TemplateEngine::transfer_detail_template(
+            "torrent-1", source, "/downloads", "Queued");
+        EXPECT_NE(html.find("/api/transfers/torrent-1/metadata"), std::string::npos);
+        EXPECT_NE(html.find("Download Metadata"), std::string::npos);
+    }
+    const auto html = TemplateEngine::transfer_detail_template(
+        "http-1", "https://example.org/file.zip", "/downloads", "Queued");
+    EXPECT_EQ(html.find("Download Metadata"), std::string::npos);
+}
+
+TEST(StaticAssets, TorrentUploadProcessesEachFileSeparately)
+{
+    StaticAssetServer server;
+    const auto js = server.serve_sse_client();
+    EXPECT_NE(js.find("Array.from(fileInput.files)"), std::string::npos);
+    EXPECT_NE(js.find("for (const file of files)"), std::string::npos);
+    EXPECT_NE(js.find("formData.append('torrent_file', file)"), std::string::npos);
+    EXPECT_NE(js.find("results.join(' | ')"), std::string::npos);
+}
+
+
+TEST(AdminDiagnostics, RejectsTraversalAndUnsafeLogNames)
+{
+    using tf::infrastructure::web::AdminDiagnosticsController;
+    EXPECT_TRUE(AdminDiagnosticsController::safe_log_name("server.log"));
+    EXPECT_TRUE(AdminDiagnosticsController::safe_log_name("server log.1"));
+    for (const auto* name : {"", ".", "..", "../secret", "sub/file", "sub\\\\file"})
+        EXPECT_FALSE(AdminDiagnosticsController::safe_log_name(name)) << name;
+}
+
+TEST(AdminDiagnostics, LogViewerKeepsOnlyLastThousandLines)
+{
+    using tf::infrastructure::web::AdminDiagnosticsController;
+    std::stringstream input;
+    for (int i = 0; i < 1200; ++i)
+        input << "entry-" << i << '\n';
+    const auto output = AdminDiagnosticsController::tail_lines(input);
+    EXPECT_EQ(output.find("entry-199\n"), std::string::npos);
+    EXPECT_EQ(output.find("entry-200\n"), 0u);
+    EXPECT_NE(output.find("entry-1199\n"), std::string::npos);
+    EXPECT_EQ(std::count(output.begin(), output.end(), '\n'), 1000);
+}
+
+TEST(AdminDiagnostics, FlushHookCanBeInvoked)
+{
+    tf::infrastructure::web::AdminDiagnosticsController::invalidate_template_cache();
+    SUCCEED();
+}
+
+TEST(AdminProcesses, RejectsUnsafePid)
+{
+    using tf::infrastructure::LinuxProcessCollector;
+    EXPECT_TRUE(LinuxProcessCollector::valid_pid("123"));
+    for (const auto* pid : {"", "0", "../123", "1/2", "-42", "12abc"})
+        EXPECT_FALSE(LinuxProcessCollector::valid_pid(pid)) << pid;
+}
+
+TEST(AdminProcesses, ListsOnlyConfiguredProcessesFromMockProc)
+{
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / ("tf-proc-test-" + std::to_string(::getpid()));
+    fs::create_directories(root / "123");
+    fs::create_directories(root / "456");
+    {
+        std::ofstream(root / "uptime") << "1000.0 0.0\n";
+        std::ofstream(root / "meminfo") << "MemTotal: 100000 kB\n";
+        auto write_stat = [&](const char* pid, const char* name) {
+            std::ofstream out(root / pid / "stat");
+            out << pid << " (" << name << ") S";
+            for (int i = 4; i <= 52; ++i)
+                out << ' ' << (i == 14 ? 100 : i == 22 ? 100 : i == 24 ? 10 : 0);
+            out << '\n';
+        };
+        write_stat("123", "rtorrent");
+        write_stat("456", "other");
+    }
+    tf::infrastructure::LinuxProcessCollector collector(root);
+    const auto processes = collector.list({"rtorrent"});
+    ASSERT_EQ(processes.size(), 1u);
+    EXPECT_EQ(processes[0]["pid"].asUInt(), 123u);
+    EXPECT_EQ(processes[0]["name"].asString(), "rtorrent");
+    EXPECT_TRUE(processes[0]["cpu_percent"].isNumeric());
+    EXPECT_TRUE(processes[0]["memory_percent"].isNumeric());
+    EXPECT_TRUE(processes[0]["elapsed_seconds"].isNumeric());
+    EXPECT_FALSE(collector.allowed_process("456", {"rtorrent"}));
+    EXPECT_TRUE(collector.allowed_process("123", {"rtorrent"}));
+    fs::remove_all(root);
+}
+
+
+TEST(TemplateEngine, DetailPageExplainsFailures)
+{
+    using tf::infrastructure::web::TemplateEngine;
+    EXPECT_NE(TemplateEngine::transfer_detail_template("id", "a", "/d", "Failed", "u", "", "", "u", "disk <full>").find("disk &lt;full&gt;"), std::string::npos);
+    EXPECT_EQ(TemplateEngine::transfer_detail_template("id", "a", "/d", "Running").find("Reason"), std::string::npos);
+}
+
+TEST(TemplateEngine, AdminPageShowsWhichProtocolsAreEnabled)
+{
+    const auto html = TemplateEngine::admin_template("[]",
+        R"([{"enabled":true,"name":"YouTube"},{"enabled":false,"name":"eD2k"}])", "[]", "[]");
+    EXPECT_NE(html.find(">YouTube</span><span class=\"badge badge-success\">On<"), std::string::npos);
+    EXPECT_NE(html.find(">eD2k</span><span class=\"badge badge-neutral\">Off<"), std::string::npos);
+}
+
+TEST(TemplateEngine, DashboardCountsFinishedTransfersThatItDoesNotList)
+{
+    const auto html = TemplateEngine::dashboard_template({}, {}, {}, {}, "", "", "{}", 3, 1);
+    EXPECT_NE(html.find("data-stat=\"completed\" data-not-listed=\"3\">3<"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"failed\" data-not-listed=\"1\">1<"), std::string::npos);
+    EXPECT_NE(html.find("No active transfers"), std::string::npos);
+}
+
+TEST(SharedControllerBase, NamesTransfersForPeople)
+{
+    const auto name = &SharedControllerBase::display_name;
+    EXPECT_EQ(name("https://www.youtube.com/watch?v=jNQXAC9IVRw"), "YouTube: jNQXAC9IVRw");
+    EXPECT_EQ(name("https://youtu.be/jNQXAC9IVRw?t=3"), "YouTube: jNQXAC9IVRw");
+    EXPECT_EQ(name("ed2k://|file|My%20File.iso|123|0123456789ABCDEF0123456789ABCDEF|/"), "My File.iso");
+    EXPECT_EQ(name("magnet:?xt=urn:btih:abc&dn=Big%20Buck%20Bunny&tr=x"), "Big Buck Bunny");
+    EXPECT_EQ(name("https://example.com/files/a.zip?x=1"), "a.zip");
+
+    tf::domain::Transfer transfer;
+    transfer.source = "https://youtu.be/jNQXAC9IVRw";
+    transfer.output_path = "/downloads/Me at the zoo.mp4";
+    EXPECT_EQ(SharedControllerBase::transfer_name(transfer), "YouTube: jNQXAC9IVRw");
+    transfer.status = tf::domain::TransferStatus::Completed;
+    EXPECT_EQ(SharedControllerBase::transfer_name(transfer), "Me at the zoo.mp4");
+
+    EXPECT_EQ(SharedControllerBase::human_size(0), "0 B");
+    EXPECT_EQ(SharedControllerBase::human_size(10485760), "10.0 MB");
+    EXPECT_EQ(SharedControllerBase::format_time(1735689600), "2025-01-01 00:00 UTC");
+}

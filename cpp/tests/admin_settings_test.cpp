@@ -1,0 +1,210 @@
+#include <gtest/gtest.h>
+#include "application/admin_settings.hpp"
+#include "infrastructure/engines/torrent_search_engines.hpp"
+#include "infrastructure/persistence/schema_manager.hpp"
+#include "infrastructure/persistence/sqlite_activity_logger.hpp"
+#include "infrastructure/persistence/sqlite_admin_settings_repository.hpp"
+#include "infrastructure/web/templates.hpp"
+
+using namespace tf;
+
+TEST(AdminSettingsRepository, SavesUpdatesLoadsAndClearsSettings)
+{
+    infrastructure::persistence::SqliteDatabase database(":memory:");
+    infrastructure::persistence::SchemaManager::initialize(database);
+    infrastructure::persistence::SqliteAdminSettingsRepository repository(database);
+
+    EXPECT_TRUE(repository.get("server").empty());
+    repository.set("server", "download_root", R"("/data")");
+    repository.set("server", "poll_interval_ms", "500");
+    EXPECT_EQ(repository.get("server").at("download_root"), R"("/data")");
+    EXPECT_EQ(repository.get_all().at("server").size(), 2);
+    repository.set("server", "download_root", R"("/other")");
+    EXPECT_EQ(repository.get("server").at("download_root"), R"("/other")");
+    repository.clear("server");
+    EXPECT_TRUE(repository.get("server").empty());
+}
+
+TEST(AdminSettings, SettingsCategoriesHaveDefaults)
+{
+    infrastructure::persistence::SqliteDatabase database(":memory:");
+    infrastructure::persistence::SchemaManager::initialize(database);
+    infrastructure::persistence::SqliteAdminSettingsRepository repository(database);
+    infrastructure::AppConfig config;
+    config.download_root = "/configured";
+    config.poll_interval_ms = 750;
+    application::AdminSettings settings(repository, config);
+
+    for (const auto* category : application::AdminSettings::categories)
+        EXPECT_FALSE(settings.get(category).empty()) << category;
+
+    EXPECT_EQ(settings.get("server")["download_root"].asString(), "/configured");
+    EXPECT_EQ(settings.get("server")["poll_interval_ms"].asInt(), 750);
+    EXPECT_EQ(settings.get("transfer")["default_destination"].asString(), "/configured");
+}
+
+TEST(AdminSettings, UpdatesOverrideDefaultsWithTypeValidationAndReset)
+{
+    infrastructure::persistence::SqliteDatabase database(":memory:");
+    infrastructure::persistence::SchemaManager::initialize(database);
+    infrastructure::persistence::SqliteAdminSettingsRepository repository(database);
+    application::AdminSettings settings(repository, infrastructure::AppConfig{});
+
+    Json::Value changes;
+    changes["max_concurrent_transfers"] = 12;
+    changes["download_root"] = "/new";
+    ASSERT_TRUE(settings.update("server", changes));
+    EXPECT_EQ(settings.get("server")["max_concurrent_transfers"].asInt(), 12);
+    EXPECT_EQ(settings.get("server")["download_root"].asString(), "/new");
+
+    Json::Value invalid;
+    invalid["max_concurrent_transfers"] = "not an integer";
+    EXPECT_FALSE(settings.update("server", invalid));
+    EXPECT_EQ(settings.get("server")["max_concurrent_transfers"].asInt(), 12);
+    EXPECT_FALSE(settings.update("unknown", changes));
+    EXPECT_THROW(settings.get("unknown"), std::invalid_argument);
+
+    application::AdminSettings restarted(repository, infrastructure::AppConfig{});
+    EXPECT_EQ(restarted.get("server")["download_root"].asString(), "/new");
+    restarted.reset("server");
+    EXPECT_EQ(settings.get("server")["max_concurrent_transfers"].asInt(), 5);
+}
+
+TEST(AdminSettingsTemplate, ContainsAllSettingsTabsAndSaveControls)
+{
+    const auto html = infrastructure::web::TemplateEngine::admin_settings_template();
+    for (const std::string category : application::AdminSettings::categories)
+    {
+        EXPECT_NE(html.find("  " + category + ": {icon"), std::string::npos) << category;
+        // Every setting has a description of its own.
+        for (const auto& key : application::AdminSettings::defaults(category, {}).getMemberNames())
+            EXPECT_NE(html.find(key + ": {"), std::string::npos) << key;
+    }
+    for (const auto& engine : application::AdminSettings::defaults("search", {})["enabled_engines"])
+        EXPECT_NE(html.find("'" + engine.asString() + "'"), std::string::npos) << engine.asString();
+    EXPECT_NE(html.find("admin-settings-form"), std::string::npos);
+    EXPECT_NE(html.find("Reset to defaults"), std::string::npos);
+    EXPECT_NE(html.find("/api/admin/settings/"), std::string::npos);
+}
+
+TEST(ActivityLogger, LogFilterPaginationAndPruneInMemory)
+{
+    infrastructure::persistence::SqliteDatabase database(":memory:");
+    infrastructure::persistence::SchemaManager::initialize(database);
+    infrastructure::persistence::SqliteActivityLogger logger(database);
+
+    logger.log("alice", "transfer.created", "transfer-1", "127.0.0.1");
+    logger.log("bob", "auth.login", "", "192.0.2.1");
+    logger.log("alice", "transfer.paused", "transfer-1");
+
+    application::ActivityFilter filter;
+    EXPECT_EQ(logger.list(filter).size(), 3u);
+    filter.user_id = "alice";
+    EXPECT_EQ(logger.list(filter).size(), 2u);
+    filter.action = "transfer.created";
+    auto entries = logger.list(filter);
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(entries.front().detail, "transfer-1");
+    EXPECT_EQ(entries.front().ip_address, "127.0.0.1");
+    EXPECT_GT(entries.front().created_at, 0);
+
+    filter.action.clear();
+    filter.limit = 1;
+    filter.page = 2;
+    EXPECT_EQ(logger.list(filter).size(), 1u);
+
+    EXPECT_THROW(logger.prune(0), std::invalid_argument);
+    EXPECT_EQ(logger.prune(90), 0);
+
+    ASSERT_EQ(sqlite3_exec(database.handle(),
+        "UPDATE activity_log SET created_at = unixepoch() - 100 * 86400 "
+        "WHERE user_id = 'bob'", nullptr, nullptr, nullptr), SQLITE_OK);
+    EXPECT_EQ(logger.prune(90), 1);
+    filter = {};
+    EXPECT_EQ(logger.list(filter).size(), 2u);
+}
+
+TEST(ActivitySettings, RetentionDefaultsAndCanBeUpdated)
+{
+    infrastructure::persistence::SqliteDatabase database(":memory:");
+    infrastructure::persistence::SchemaManager::initialize(database);
+    infrastructure::persistence::SqliteAdminSettingsRepository repository(database);
+    application::AdminSettings settings(repository, infrastructure::AppConfig{});
+    EXPECT_EQ(settings.get("activity")["activity_retention_days"].asInt(), 90);
+
+    Json::Value changes;
+    changes["activity_retention_days"] = 30;
+    ASSERT_TRUE(settings.update("activity", changes));
+    EXPECT_EQ(settings.get("activity")["activity_retention_days"].asInt(), 30);
+    settings.reset("activity");
+    EXPECT_EQ(settings.get("activity")["activity_retention_days"].asInt(), 90);
+}
+
+TEST(AdminSettings, SearchEngineConfigurationPersists)
+{
+    infrastructure::persistence::SqliteDatabase database(":memory:");
+    infrastructure::persistence::SchemaManager::initialize(database);
+    infrastructure::persistence::SqliteAdminSettingsRepository repository(database);
+    application::AdminSettings settings(repository, infrastructure::AppConfig{});
+
+    ASSERT_EQ(settings.get("search")["enabled_engines"].size(), 3u);
+    Json::Value changes;
+    changes["enabled_engines"] = Json::arrayValue;
+    changes["enabled_engines"].append("The Pirate Bay");
+    changes["engine_order"] = Json::arrayValue;
+    changes["engine_order"].append("The Pirate Bay");
+    ASSERT_TRUE(settings.update("search", changes));
+    EXPECT_EQ(settings.get("search")["enabled_engines"].size(), 1u);
+
+    application::AdminSettings restarted(repository, infrastructure::AppConfig{});
+    EXPECT_EQ(restarted.get("search")["engine_order"][0].asString(),
+              "The Pirate Bay");
+    restarted.reset("search");
+    EXPECT_EQ(restarted.get("search")["enabled_engines"].size(), 3u);
+}
+
+
+TEST(TorrentSearchParser, ParsesPirateBayResultsAndMagnetLinks)
+{
+    const auto results = infrastructure::engines::ApiTorrentSearchEngine::parse(
+        "The Pirate Bay",
+        R"([{"name":"Ubuntu Linux","info_hash":"0123456789abcdef0123456789abcdef01234567","size":"1073741824","seeders":"125","leechers":"12"}])");
+
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results[0].name, "Ubuntu Linux");
+    EXPECT_EQ(results[0].engine_name, "The Pirate Bay");
+    EXPECT_EQ(results[0].size, 1073741824);
+    EXPECT_EQ(results[0].seeds, 125);
+    EXPECT_EQ(results[0].peers, 12);
+    EXPECT_TRUE(results[0].magnet_or_download_url.starts_with(
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu%20Linux&tr=udp%3A%2F%2F"))
+        << results[0].magnet_or_download_url;
+}
+
+TEST(TorrentSearchParser, IgnoresIncompleteResultsAndRejectsInvalidJson)
+{
+    const auto results = infrastructure::engines::ApiTorrentSearchEngine::parse(
+        "Mock",
+        R"({"results":[{"name":"Incomplete"},{"name":"Valid","magnet":"magnet:?xt=urn:btih:abcdef","seeds":9}]})");
+
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results[0].name, "Valid");
+    EXPECT_EQ(results[0].seeds, 9);
+
+    // Torrents-CSV and BitSearch name their fields differently.
+    const auto csv = infrastructure::engines::ApiTorrentSearchEngine::parse("Mock",
+        R"({"torrents":[{"infohash":"abc1","name":"One","size_bytes":4096,"seeders":8}]})");
+    ASSERT_EQ(csv.size(), 1u);
+    EXPECT_EQ(csv[0].size, 4096);
+    EXPECT_TRUE(csv[0].magnet_or_download_url.starts_with("magnet:?xt=urn:btih:abc1&"));
+    const auto bitsearch = infrastructure::engines::ApiTorrentSearchEngine::parse("Mock",
+        R"({"results":[{"infohash":"abc2","title":"Two","size":5}]})");
+    ASSERT_EQ(bitsearch.size(), 1u);
+    EXPECT_EQ(bitsearch[0].name, "Two");
+    EXPECT_TRUE(infrastructure::engines::ApiTorrentSearchEngine::parse("Mock",
+        R"([{"name":"No results returned","info_hash":"0000000000000000000000000000000000000000"}])").empty());
+
+    EXPECT_THROW(
+        infrastructure::engines::ApiTorrentSearchEngine::parse("Mock", "invalid"),
+        std::runtime_error);
+}

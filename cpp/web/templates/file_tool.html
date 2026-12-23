@@ -1,0 +1,91 @@
+{{> file_icons}}
+<div class="tool-page">
+<a class="tool-back" id="tool-back" href="{{#transfer}}/transfers/{{transfer}}#files{{/transfer}}{{^transfer}}/dir{{#folder_link}}?path={{folder_link}}{{/folder_link}}{{/transfer}}">← Back to files</a>
+<h1>{{heading}} File</h1>
+<section class="card">
+  <div class="tool-file">
+    <svg class="icon" aria-hidden="true"><use href="#icon-{{kind}}"/></svg>
+    <div><strong>{{name}}</strong><small>Downloads{{#folder}}/{{folder}}{{/folder}} · <span title="{{size}} bytes">{{size_text}}</span></small></div>
+  </div>
+  <form id="tool-form">
+    <label for="tool-value">{{#is_rename}}New name{{/is_rename}}{{^is_rename}}{{#is_move}}Move to folder{{/is_move}}{{^is_move}}Extract to folder{{/is_move}}{{/is_rename}}</label>
+    <div class="tool-row">
+      <input id="tool-value" required value="{{initial}}" autocomplete="off" spellcheck="false">
+      {{^is_rename}}<button type="button" class="btn" id="tool-browse">Browse</button>{{/is_rename}}
+    </div>
+    <p id="tool-result" class="tool-error" role="alert" hidden></p>
+    <div class="tool-actions">
+      <button type="submit" class="btn btn-primary" id="tool-submit">{{heading}}</button>
+      <a class="btn" id="tool-cancel" href="#">Cancel</a>
+    </div>
+  </form>
+</section>
+</div>
+<style>
+.tool-page{max-width:640px;margin:0 auto}
+.tool-back{display:inline-block;margin-bottom:var(--tf-space-3);font-size:.875rem}
+.tool-file{display:flex;align-items:center;gap:var(--tf-space-3);padding-bottom:var(--tf-space-4);margin-bottom:var(--tf-space-4);border-bottom:1px solid var(--tf-border);overflow-wrap:anywhere}
+.tool-file .icon{width:28px;height:28px}
+.tool-file small{display:block;color:var(--tf-text-muted)}
+#tool-form{max-width:none}
+#tool-form label{display:block;margin-bottom:var(--tf-space-2)}
+.tool-row{display:flex;gap:var(--tf-space-2)}
+#tool-form .tool-row input{flex:1;min-width:0;margin:0}
+#tool-form button{margin:0}
+.tool-error{margin:var(--tf-space-3) 0 0;padding:var(--tf-space-2) var(--tf-space-3);border-radius:var(--tf-radius-md);background:var(--tf-danger-soft);color:var(--tf-danger-ink)}
+.tool-actions{display:flex;gap:var(--tf-space-2);margin-top:var(--tf-space-5)}
+</style>
+<script>
+(function () {
+const $ = id => document.getElementById(id);
+const action = {{json action}}, name = {{json name}}, root = {{json root}};
+const input = $('tool-value');
+$('tool-cancel').href = $('tool-back').href;
+
+if (action === 'rename') {  // Keep the ending: select only the name before it
+  const dot = input.value.lastIndexOf('.');
+  input.focus();
+  input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
+}
+$('tool-browse')?.addEventListener('click', () => window.open('/dir', 'tf-directory-browser'));
+addEventListener('message', event => {
+  if (event.origin === location.origin && event.data?.type === 'tf-directory-selected' && typeof event.data.path === 'string')
+    input.value = event.data.path;
+});
+
+const explain = {
+  'destination exists': 'There is already a file with that name.',
+  'destination denied': 'Choose a folder inside Downloads.',
+  'extraction destination denied': 'You cannot extract to that folder.',
+  'destination directory missing': 'That folder does not exist.',
+  'unsupported archive or destination': 'That folder does not exist.',
+  'invalid filename': 'A name cannot contain a slash.',
+  'archive extraction failed or contains unsafe entries': 'The archive is damaged or unsafe, or some of its files are already in that folder.'
+};
+
+$('tool-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const value = input.value.trim().replace(action === 'rename' ? /$^/ : /\/+$/, '');
+  const data = {transfer: {{json transfer}}, {{path_field}}: {{json path}}, {{value_field}}: action === 'move' ? `${value}/${name}` : value};
+  $('tool-submit').disabled = true;
+  $('tool-result').hidden = true;
+  try {
+    const response = await fetch('/api/tools/{{action}}', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-FS-CSRF': document.querySelector('meta[name=csrf-token]')?.content || ''},
+      body: JSON.stringify(data)
+    });
+    const body = await response.json();
+    if (!response.ok) throw Error(explain[body.error] || body.error || 'The server refused.');
+    // Show the folder where the result is.
+    const folder = action === 'uncomp' ? body.path : body.path.slice(0, body.path.lastIndexOf('/'));
+    sessionStorage.setItem('tf-files-message', {rename: 'Renamed to ' + value, move: 'Moved ' + name, uncomp: 'Extracted ' + name}[action]);
+    location.href = '/dir?path=' + encodeURIComponent(folder.slice(root.length).replace(/^\//, ''));
+  } catch (error) {
+    $('tool-result').textContent = error.message;
+    $('tool-result').hidden = false;
+    $('tool-submit').disabled = false;
+  }
+});
+})();
+</script>

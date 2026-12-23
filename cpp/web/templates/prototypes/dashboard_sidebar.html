@@ -1,0 +1,21 @@
+<div class="sidebar-layout">
+<aside class="sidebar">
+  <h2>FetchStation</h2>
+  <nav><ul>
+    <li class="active"><a href="/prototype/dashboard-b">Dashboard</a></li>
+    <li><a href="/transfers">Transfers</a></li>
+    <li><a href="/admin/users">Admin</a></li>
+  </ul></nav>
+</aside>
+<main class="main-content">
+  <h1>Transfers</h1>
+  <table class="dense-table">
+    <thead><tr><th>ID</th><th>Source</th><th>Destination</th><th>Status</th></tr></thead>
+    <tbody>
+    {{#transfers}}
+      <tr><td>{{id}}</td><td>{{source}}</td><td>{{destination}}</td><td><span class="status-badge status-{{status_class}}">{{status}}</span></td></tr>
+    {{/transfers}}
+    </tbody>
+  </table>
+</main>
+</div>
