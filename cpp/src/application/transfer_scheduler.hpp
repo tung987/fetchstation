@@ -6,6 +6,7 @@
 #include "event_bus.hpp"
 #include "fetcher_engine.hpp"
 #include "queue_manager.hpp"
+#include "speed_schedule.hpp"
 #include "stats_repository.hpp"
 #include "transfer_logger.hpp"
 #include "transfer_manager.hpp"
@@ -15,10 +16,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
-#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -37,7 +39,10 @@ struct TransferPolicy
     tf::domain::TransferLimits default_limits;
     std::string completion_action{"none"};
     std::int64_t min_free_bytes{0};  // Downloads wait below this much free space; zero is off
+    SpeedSchedule schedule;
 };
+
+enum class TransferNotice { Completed, Failed, Waiting };
 
 // Runs queued transfers on the engine for their source and tracks them until
 // they finish. Every public method is safe to call from any thread; engines
@@ -67,10 +72,52 @@ public:
     using FreeSpace = std::function<std::optional<std::uint64_t>(const std::filesystem::path&)>;
     void configure_free_space(FreeSpace probe) { free_space_ = std::move(probe); }
 
-    // Whether a stored transfer waits for disk space, not for its user.
+    // How many bytes a user may store, or zero for no limit, and how many the
+    // user's finished downloads take.
+    using UserBytes = std::function<std::int64_t(const std::string& user_id)>;
+    void configure_storage(UserBytes limit, UserBytes stored)
+    {
+        std::lock_guard lock(mutex_);
+        storage_limit_ = std::move(limit);
+        storage_used_ = std::move(stored);
+    }
+
+    // Called with the lock held, so it must return quickly. `path` is what a
+    // completed transfer wrote. Not called for each of many waiting transfers.
+    using NoticeHandler = std::function<void(TransferNotice, const tf::domain::Transfer&, const std::string& path)>;
+    void configure_notices(NoticeHandler handler) { on_notice_ = std::move(handler); }
+
+    void configure_clock(std::function<std::tm()> clock) { clock_ = std::move(clock); }
+
+    // The file or folder a transfer wrote, as far as it is known.
+    std::string stored_path(const tf::domain::Transfer& transfer)
+    {
+        std::lock_guard lock(mutex_);
+        if (engine_for(transfer.source) != bittorrent_engine_ || !bittorrent_engine_) return transfer.output_path;
+        const auto files = bittorrent_engine_->files(transfer.id);
+        if (files.empty()) return {};
+        return (std::filesystem::path(transfer.destination) / *std::filesystem::path(files.front().name).begin()).string();
+    }
+
+    // Finished and unfinished downloads of a user, in bytes.
+    std::int64_t storage_used(const std::string& user_id)
+    {
+        std::lock_guard lock(mutex_);
+        std::int64_t used = storage_used_ ? storage_used_(user_id) : 0;
+        for (const auto& [id, engine] : active_transfers_)
+        {
+            const auto transfer = transfer_manager_.find_by_id(id);
+            if (!transfer || transfer->owner_user_id != user_id || transfer->status == Status::Completed) continue;
+            if (const auto stats = engine->stats(id)) used += stats->downloaded_bytes;
+        }
+        return used;
+    }
+
+    // Whether a stored transfer waits for disk space or room, not for its user.
     static bool waits_for_space(const tf::domain::Transfer& transfer)
     {
-        return transfer.status == Status::Paused && transfer.error_message.starts_with(kNoSpace);
+        return transfer.status == Status::Paused &&
+               (transfer.error_message.starts_with(kNoSpace) || transfer.error_message.starts_with(kNoStorage));
     }
 
     void configure_logger(TransferLogger& logger) { transfer_logger_ = &logger; }
@@ -162,9 +209,9 @@ public:
         // The queued copy may be out of date.
         const auto stored = transfer_manager_.find_by_id(queued->id);
         const auto transfer = stored.value_or(*queued);
-        if (low_on_space(transfer.destination))
+        if (const auto reason = reason_to_wait(transfer); !reason.empty())
         {
-            hold(transfer.id);
+            hold(transfer.id, reason);
             return false;
         }
 
@@ -225,7 +272,7 @@ public:
         if (is_held(id))
         {
             const auto held = transfer_manager_.find_by_id(id);
-            if (held && low_on_space(held->destination)) return true;  // Continues by itself later
+            if (held && !reason_to_wait(*held).empty()) return true;  // Continues by itself later
             unhold(id);
         }
         const auto it = active_transfers_.find(id);
@@ -263,7 +310,7 @@ public:
         engine->cancel(id);
         active_transfers_.erase(it);
         std::erase(held_, id);
-        record_failure(id, "Cancelled");
+        record_failure(id, kCancelled);
         return true;
     }
 
@@ -387,6 +434,7 @@ public:
 
         collect_results();
         watch_free_space();
+        share_speed();
         dispatch_all();
     }
 
@@ -440,6 +488,8 @@ private:
     // Starts the reason of every waiting transfer. It is stored with the
     // transfer, so that it also continues after a restart of the server.
     static constexpr const char* kNoSpace = "Not enough free disk space";
+    static constexpr const char* kCancelled = "Cancelled";
+    static constexpr const char* kNoStorage = "Storage limit";
 
     static std::optional<std::uint64_t> disk_free_space(const std::filesystem::path& path)
     {
@@ -467,19 +517,92 @@ private:
         return available && *available < wanted + (to_continue ? wanted / 10 : 0);
     }
 
+    static std::string gigabytes(std::int64_t bytes)
+    {
+        char text[32];
+        std::snprintf(text, sizeof text, "%.1f GB", static_cast<double>(std::max<std::int64_t>(bytes, 0)) / (1024.0 * 1024 * 1024));
+        return text;
+    }
+
+    // Why a transfer may not download now, or an empty text if it may.
+    std::string reason_to_wait(const tf::domain::Transfer& transfer, bool to_continue = false)
+    {
+        if (low_on_space(transfer.destination, to_continue))
+        {
+            constexpr std::int64_t gigabyte = 1024 * 1024 * 1024;
+            return std::string(kNoSpace) + ": less than " +
+                (policy_.min_free_bytes >= gigabyte ? std::to_string(policy_.min_free_bytes / gigabyte) + " GB"
+                                                    : std::to_string(policy_.min_free_bytes) + " bytes") +
+                " left. Continues by itself when there is more.";
+        }
+        const std::int64_t limit = storage_limit_ ? storage_limit_(transfer.owner_user_id) : 0;
+        if (limit <= 0) return {};
+        const auto used = storage_used(transfer.owner_user_id);
+        if (used >= limit)
+            return std::string(kNoStorage) + " reached: " + gigabytes(used) + " of " + gigabytes(limit) +
+                " used. Continues by itself when there is room.";
+        // What this transfer has already is part of its size.
+        const auto active = active_transfers_.find(transfer.id);
+        const auto stats = active == active_transfers_.end() ? std::nullopt : active->second->stats(transfer.id);
+        const auto size = stats && stats->total_bytes > 0 ? stats->total_bytes : transfer.total_bytes;
+        const auto rest = size - (stats ? stats->downloaded_bytes : 0);
+        if (size > 0 && rest > limit - used)
+            return std::string(kNoStorage) + ": this needs " + gigabytes(rest) + " more, but only " + gigabytes(limit - used) +
+                " of " + gigabytes(limit) + " are left. Continues by itself when there is room.";
+        return {};
+    }
+
+    // During the scheduled hours, all running transfers get an equal part of
+    // the total. Their own limits still apply if they are lower.
+    void share_speed()
+    {
+        std::int64_t download = 0, upload = 0;
+        if (policy_.schedule.enabled && policy_.schedule.active(clock_()))
+        {
+            std::int64_t downloading = 0, uploading = 0;
+            for (const auto& [id, engine] : active_transfers_)
+            {
+                const bool seeding = is_seeding(id), running = engine->status(id) == Status::Running;
+                downloading += running && !seeding;
+                uploading += engine == bittorrent_engine_ && (running || seeding);
+            }
+            const auto part = [](std::int64_t total, std::int64_t count) {
+                return total > 0 ? std::max<std::int64_t>(total / std::max<std::int64_t>(count, 1), 1024) : 0;
+            };
+            download = part(policy_.schedule.max_download_rate, downloading);
+            upload = part(policy_.schedule.max_upload_rate, uploading);
+        }
+        if (download == download_share_ && upload == upload_share_) return;
+        download_share_ = download;
+        upload_share_ = upload;
+        for (const auto& [id, engine] : active_transfers_) engine->set_limits(id, limits_for(id));
+    }
+
+    static std::tm local_time()
+    {
+        const auto now = std::time(nullptr);
+        std::tm result{};
+        ::localtime_r(&now, &result);
+        return result;
+    }
+
+    void notify(TransferNotice notice, const tf::domain::Transfer& transfer, const std::string& path = {})
+    {
+        if (on_notice_) on_notice_(notice, transfer, path);
+    }
+
     bool is_held(const std::string& id) const { return std::find(held_.begin(), held_.end(), id) != held_.end(); }
 
-    void hold(const std::string& id)
+    void hold(const std::string& id, const std::string& reason)
     {
+        if (const auto active = active_transfers_.find(id); active != active_transfers_.end())
+            if (const auto stats = active->second->stats(id)) persist_total_bytes(id, stats->total_bytes);
         auto transfer = transfer_manager_.find_by_id(id);
         if (!transfer) return;
-        constexpr std::int64_t gigabyte = 1024 * 1024 * 1024;
         transfer->status = Status::Paused;
-        transfer->error_message = std::string(kNoSpace) + ": less than " +
-            (policy_.min_free_bytes >= gigabyte ? std::to_string(policy_.min_free_bytes / gigabyte) + " GB"
-                                                : std::to_string(policy_.min_free_bytes) + " bytes") +
-            " left. Continues by itself when there is more.";
+        transfer->error_message = reason;
         transfer_manager_.save_transfer(*transfer);
+        if (held_.empty()) notify(TransferNotice::Waiting, *transfer);
         if (!is_held(id)) held_.push_back(id);
         if (transfer_logger_) transfer_logger_->append(id, "Paused: " + transfer->error_message);
         event_bus_.publish({id, tf::domain::TransferEventType::Paused, std::chrono::system_clock::now()});
@@ -500,29 +623,26 @@ private:
     // space again. Seeding writes nothing and goes on.
     void watch_free_space()
     {
-        std::map<std::string, bool> low;  // Many transfers share a folder
         for (const auto& [id, engine] : active_transfers_)
         {
-            if (policy_.min_free_bytes <= 0) break;
             if (engine->status(id) != Status::Running || is_seeding(id)) continue;
             const auto transfer = transfer_manager_.find_by_id(id);
             if (!transfer) continue;
-            auto known = low.find(transfer->destination);
-            if (known == low.end()) known = low.emplace(transfer->destination, low_on_space(transfer->destination)).first;
-            if (!known->second) continue;
+            const auto reason = reason_to_wait(*transfer);
+            if (reason.empty()) continue;
             engine->pause(id);
-            if (engine->status(id) == Status::Paused) hold(id);
+            if (engine->status(id) == Status::Paused) hold(id, reason);
         }
 
         for (const auto& id : std::vector<std::string>(held_))
         {
             auto transfer = transfer_manager_.find_by_id(id);
             if (!transfer || !waits_for_space(*transfer)) { std::erase(held_, id); continue; }
-            if (low_on_space(transfer->destination, true)) continue;
+            if (!reason_to_wait(*transfer, true).empty()) continue;
             const auto active = active_transfers_.find(id);
             if (active != active_transfers_.end() && !has_free_slot()) continue;
             unhold(id);
-            if (transfer_logger_) transfer_logger_->append(id, "Enough disk space again");
+            if (transfer_logger_) transfer_logger_->append(id, "Enough space again");
             if (active != active_transfers_.end())
             {
                 active->second->resume(id);
@@ -599,6 +719,11 @@ private:
         if (own.max_connections > 0) limits.max_connections = own.max_connections;
         if (own.seed_ratio_limit > 0) limits.seed_ratio_limit = own.seed_ratio_limit;
         if (completion_for(id) != "none") limits.seed_on_complete = false;
+        const auto lower = [](std::int64_t own_limit, std::int64_t share) {
+            return share > 0 && (own_limit <= 0 || share < own_limit) ? share : own_limit;
+        };
+        limits.max_download_rate = lower(limits.max_download_rate, download_share_);
+        limits.max_upload_rate = lower(limits.max_upload_rate, upload_share_);
         return limits;
     }
 
@@ -639,6 +764,7 @@ private:
                 transfer_manager_.save_transfer(*transfer);
                 transfer_manager_.update_status(id, Status::Completed);
                 log_transfer(id, "transfer.completed");
+                notify(TransferNotice::Completed, *transfer, stored_path(*transfer));
                 if (completion_for(id) == "remove") removed.push_back(id);
             }
             if (is_seeding(id)) ++it;  // Stays active so it can be observed and stopped
@@ -672,6 +798,7 @@ private:
             transfer->completed_at = std::chrono::system_clock::now();
             transfer->error_message = reason;
             transfer_manager_.save_transfer(*transfer);
+            if (reason != kCancelled) notify(TransferNotice::Failed, *transfer);
         }
         if (transfer_logger_) transfer_logger_->append(id, "Failed: " + reason);
         if (activity_logger_ && transfer) activity_logger_->log(transfer->owner_user_id, "transfer.failed", id);
@@ -728,7 +855,11 @@ private:
     TransferSettingsRepository* settings_repository_{};
     TransferPolicy policy_;
     FreeSpace free_space_{disk_free_space};
-    std::vector<std::string> held_;  // Waiting for disk space, in the order they stopped
+    UserBytes storage_limit_, storage_used_;
+    NoticeHandler on_notice_;
+    std::function<std::tm()> clock_{local_time};
+    std::int64_t download_share_{0}, upload_share_{0};  // Of each transfer in the scheduled hours
+    std::vector<std::string> held_;  // Waiting for disk space or room, in the order they stopped
     int activity_retention_days_{90};
     int stats_interval_{300};
     int stats_retention_days_{90};

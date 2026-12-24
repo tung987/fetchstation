@@ -62,6 +62,39 @@ const SECTIONS = {
     queue_enabled: {label: 'Use the queue', help: 'When off, transfers start without waiting for a free slot.'},
     seed_on_complete: {label: 'Seed finished torrents', help: 'Keep sharing after the download is complete.'},
     completion_action: {label: 'When a transfer finishes', choices: {none: 'Do nothing more', stop_seeding: 'Do not seed it', remove: 'Remove it from the list, keep the files'}}}},
+  schedule: {icon: '🕒', title: 'Speed schedule', text: 'Slower during some hours, full speed for the rest. See the clock of the server under About.', fields: {
+    schedule_enabled: {label: 'Use the schedule'},
+    schedule_days: {label: 'Days', type: 'checks', choices: {mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday'}},
+    schedule_from: {label: 'From', type: 'time'},
+    schedule_to: {label: 'Until', type: 'time', help: 'Before the start means the next day. The same time means all day.'},
+    schedule_download_rate: {label: 'Download limit', type: 'rate', help: 'For all transfers together, shared equally. 0 means no limit.'},
+    schedule_upload_rate: {label: 'Upload limit', type: 'rate', help: 'For all torrents together, shared equally. 0 means no limit.'}}},
+  rss: {icon: '📡', title: 'RSS filters', text: 'Which new feed items are downloaded, if “Download new RSS items” is on under Transfers. One rule per line, such as: ubuntu 24.04 -beta', fields: {
+    rss_include: {label: 'Download', help: 'All words of a line must be part of the title, and those after a minus must not. Add feed:word to use a rule only for feeds with that word in their address. Empty means everything.'},
+    rss_exclude: {label: 'Never download', help: 'Items that match one of these lines are left out.'}}},
+  notify: {icon: '🔔', title: 'Notifications', text: 'Messages about the transfers of all users. Fill in one or more services.', fields: {
+    notify_completed: {label: 'When a download finishes'},
+    notify_failed: {label: 'When a download fails'},
+    notify_waiting: {label: 'When downloads wait for space'},
+    telegram_token: {label: 'Telegram bot token', type: 'password', help: 'From @BotFather in Telegram.'},
+    telegram_chat: {label: 'Telegram chat ID', help: 'Send your bot a message first, or it may not write to you.'},
+    ntfy_url: {label: 'ntfy address', help: 'With the topic, such as https://ntfy.sh/my-secret-topic'},
+    ntfy_token: {label: 'ntfy access token', type: 'password', help: 'Only for protected topics.'},
+    webhook_url: {label: 'Webhook address', help: 'Receives JSON. Works with Discord and Slack.'},
+    smtp_url: {label: 'Mail server', help: 'Such as smtps://smtp.example.com:465 or smtp://smtp.example.com:587'},
+    smtp_user: {label: 'Mail user name'},
+    smtp_password: {label: 'Mail password', type: 'password', help: 'Only sent through an encrypted connection.'},
+    email_from: {label: 'Sender address'},
+    email_to: {label: 'Send email to'}}},
+  network: {icon: '🛡️', title: 'Torrent connection', text: 'Sends torrents through a VPN or proxy. Other downloads and torrent search are not affected. If the connection is missing, torrents wait instead of going another way.', fields: {
+    torrent_interface: {label: 'Network interface', help: 'Such as tun0 or wg0, or its IPv4 address. It must exist where this server runs, for Docker inside the container. Names of trackers are still looked up by the normal DNS.'},
+    torrent_proxy: {label: 'SOCKS5 proxy', help: 'Such as proxy.example.com:1080. Others then cannot connect to you, so sharing is slower.'},
+    torrent_proxy_user: {label: 'Proxy user name'},
+    torrent_proxy_password: {label: 'Proxy password', type: 'password'}}},
+  backup: {icon: '💾', title: 'Automatic backups', text: 'Copies of the database: users, settings and transfers, not the downloaded files. Find them under Administration, Backups.', fields: {
+    backup_enabled: {label: 'Make backups automatically'},
+    backup_interval_hours: {label: 'Every', unit: 'hours', min: 1},
+    backup_keep: {label: 'Keep the last', unit: 'backups', help: 'Older automatic ones are deleted. Those made by hand stay.', min: 1}}},
   webapp: {icon: '🎨', title: 'Interface', text: 'Defaults for how the site looks.', fields: {
     page_title: {label: 'Site name', help: 'Shown in the navigation bar and in browser tabs.'},
     items_per_page: {label: 'Transfers per page', help: 'Until a user chooses in their profile.', choices: {10: '10', 25: '25', 50: '50', 100: '100'}}}},
@@ -145,7 +178,12 @@ function editor(key, value, field, all) {
     const area = make('textarea', {id, value: value.join('\n'), rows: Math.max(3, value.length), spellcheck: false});
     return [area, () => area.value.split('\n').map(line => line.trim()).filter(Boolean)];
   }
-  const input = make('input', {id, type: typeof value === 'number' ? 'number' : 'text', value});
+  const input = make('input', {id, type: typeof value === 'number' ? 'number' : field.type === 'time' ? 'time' : field.type === 'password' ? 'password' : 'text', value});
+  if (field.type === 'time') input.required = true;
+  if (field.type === 'password') {
+    input.autocomplete = 'new-password';
+    input.addEventListener('focus', () => input.select());
+  }
   if (typeof value !== 'number') return [input, () => input.value.trim()];
   const rate = field.type === 'rate';
   if (rate) { input.value = +(value / 1024).toFixed(3); input.step = 'any'; }
@@ -186,6 +224,25 @@ async function loadAdminSettings(category) {
   const data = await response.json();
   const keys = [...new Set([...Object.keys(SECTIONS[category].fields), ...Object.keys(data)])].filter(key => key in data);
   fields.append(...keys.map(key => fieldRow(key, data[key], data)).filter(Boolean));
+  if (category === 'notify') fields.append(notifyTest());
+}
+
+function notifyTest() {
+  const button = make('button', {type: 'button', id: 'notify-test', className: 'btn', textContent: 'Send a test message'});
+  const result = make('p', {id: 'notify-result', textContent: 'Uses the saved settings.'});
+  result.setAttribute('role', 'status');
+  button.onclick = async () => {
+    if (dirty) { result.textContent = 'Save your changes first.'; return; }
+    button.disabled = true;
+    result.textContent = 'Sending…';
+    const response = await fetch('/api/admin/notify/test', {method: 'POST', headers: {'X-FS-CSRF': getCsrfToken()}}).catch(() => null);
+    const results = response?.ok ? (await response.json()).results : null;
+    result.textContent = !results ? 'The test failed.' : !results.length ? 'No service is set up yet.'
+      : results.map(({service, error}) => service + ': ' + (error || 'sent')).join(' · ');
+    button.disabled = false;
+  };
+  return make('div', {className: 'setting-row'}, make('div', {className: 'setting-text'}, make('span', {className: 'setting-label', textContent: 'Test'}), result),
+    make('div', {className: 'setting-control'}, button));
 }
 
 function open(section) {
@@ -281,7 +338,7 @@ linkForm.addEventListener('submit', async event => {
 // --- About
 fetch('/api/admin/version').then(response => response.ok ? response.json() : Promise.reject()).then(info => {
   const hours = Math.floor(info.uptime_seconds / 3600), minutes = Math.floor(info.uptime_seconds / 60) % 60;
-  byId('admin-version').replaceChildren(...Object.entries({Name: info.name, Version: info.version, Built: info.build_date,
+  byId('admin-version').replaceChildren(...Object.entries({Name: info.name, Version: info.version, Built: info.build_date, 'Server clock': info.server_time,
     'Running for': `${Math.floor(hours / 24)} days, ${hours % 24} hours, ${minutes} minutes`})
     .flatMap(([key, value]) => [make('dt', {textContent: key}), make('dd', {textContent: value})]));
 }).catch(() => { byId('admin-version').textContent = 'Version information is unavailable.'; });

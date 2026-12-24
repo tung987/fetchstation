@@ -715,6 +715,40 @@ TEST_F(WebIntegrationTest, AdminProtocolsEndpoint)
     EXPECT_TRUE(root.isMember("protocols"));
 }
 
+TEST_F(WebIntegrationTest, SavedPasswordsAreNotShownAndCanBeKept)
+{
+    const auto put = [&](const std::string& json) {
+        Json::Value changes;
+        std::istringstream stream(json);
+        Json::parseFromStream(Json::CharReaderBuilder(), stream, &changes, nullptr);
+        return fixture_->admin_settings->update("notify", changes);
+    };
+    ASSERT_TRUE(put(R"({"smtp_password":"very-secret"})"));
+    const auto shown = http_get("/api/admin/settings/notify", fixture_->session_cookie);
+    EXPECT_EQ(shown.status_code, 200);
+    EXPECT_EQ(shown.body.find("very-secret"), std::string::npos);
+    EXPECT_NE(shown.body.find("********"), std::string::npos);
+
+    // The page sends back what it got.
+    CURL* curl = curl_easy_init();
+    curl_slist* headers = curl_slist_append(nullptr, "Content-Type: application/json");
+    headers = curl_slist_append(headers, ("Cookie: fs_session=" + fixture_->session_cookie).c_str());
+    headers = curl_slist_append(headers, ("X-FS-CSRF: " + fixture_->csrf_token).c_str());
+    curl_easy_setopt(curl, CURLOPT_URL, "http://127.0.0.1:18080/api/admin/settings/notify");
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, R"({"smtp_password":"********","smtp_user":"me"})");
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char*, size_t size, size_t count, void*) { return size * count; });
+    long status = 0;
+    curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
+    EXPECT_EQ(status, 200);
+    EXPECT_EQ(fixture_->admin_settings->get("notify")["smtp_password"].asString(), "very-secret");
+    EXPECT_EQ(fixture_->admin_settings->get("notify")["smtp_user"].asString(), "me");
+}
+
 TEST_F(WebIntegrationTest, RepeatedWrongPasswordsMustWait)
 {
     const std::string wrong = R"({"username":"guessed","password":"wrong"})";
@@ -1882,7 +1916,7 @@ TEST_F(WebIntegrationTest, MakeTorrentGeneratesAndDownloads)
 
     // Generate torrent
     auto gen = http_post("/api/maketorrent",
-        R"({"path":"/tmp/tf-make-torrent-root/test-data.bin","tracker_url":"http://tracker.example/announce","piece_length":0,"private":false,"web_seeds":[],"add_as_transfer":false})",
+        R"({"path":")" + test_file.string() + R"(","tracker_url":"http://tracker.example/announce","piece_length":0,"private":false,"web_seeds":[],"add_as_transfer":false})",
         fixture_->session_cookie, fixture_->csrf_token);
     ASSERT_EQ(gen.status_code, 200) << gen.body;
 

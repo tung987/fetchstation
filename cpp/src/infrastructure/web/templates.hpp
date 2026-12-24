@@ -171,6 +171,8 @@ public:
             user["name"] = user.get("username", "");
             user["email"] = user.get("email", "");
             user["id"] = user.get("id", "");
+            user["storage_limit_gb"] = user.get("storage_limit_gb", 0);
+            user["storage"] = user.get("storage", "");
             const auto role = user.get("role", "User").asString();
             user["role"] = role;
             user["is_user"] = role == "User";

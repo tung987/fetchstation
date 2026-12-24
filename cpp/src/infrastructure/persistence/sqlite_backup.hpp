@@ -38,7 +38,27 @@ public:
         return path;
     }
 
-    std::string create()
+    // Automatic backups have a fourth number in their name.
+    static bool is_automatic(const std::string& name)
+    {
+        return valid_filename(name) && std::count(name.begin(), name.end(), '_') == 4 && name.ends_with("_1.db");
+    }
+
+    // Makes a backup if the last automatic one is older than the interval, and
+    // then deletes the oldest automatic ones. Those made by hand are kept.
+    bool create_if_due(std::chrono::seconds interval, std::size_t keep)
+    {
+        std::vector<std::string> automatic;  // Newest first
+        for (const auto& entry : list()) if (is_automatic(entry.filename)) automatic.push_back(entry.filename);
+        const auto now = std::chrono::system_clock::now();
+        if (!automatic.empty() && now - time_of(automatic.front()) < interval) return false;
+        automatic.insert(automatic.begin(), create(true));
+        for (std::size_t i = std::max<std::size_t>(keep, 1); i < automatic.size(); ++i)
+            std::filesystem::remove(checked_path(automatic[i]));
+        return true;
+    }
+
+    std::string create(bool automatic = false)
     {
         std::filesystem::create_directories(directory_);
         auto now = std::chrono::system_clock::now();
@@ -47,7 +67,7 @@ public:
         gmtime_r(&timestamp, &tm);
         std::ostringstream text;
         text << "backup_" << std::put_time(&tm, "%Y%m%d_%H%M%S") << "_"
-             << std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count() % 1000000 << ".db";
+             << std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count() % 1000000 << (automatic ? "_1.db" : ".db");
         auto name = text.str();
         auto path = checked_path(name);
         try { copy(database_.handle(), path); }
@@ -108,6 +128,13 @@ public:
 private:
     SqliteDatabase& database_;
     std::filesystem::path directory_;
+
+    static std::chrono::system_clock::time_point time_of(const std::string& name)
+    {
+        std::tm tm{};
+        std::istringstream(name.substr(7, 15)) >> std::get_time(&tm, "%Y%m%d_%H%M%S");
+        return std::chrono::system_clock::from_time_t(::timegm(&tm));
+    }
 
     static void transfer(sqlite3* source, sqlite3* destination)
     {

@@ -21,9 +21,9 @@
   <header><h2>Users</h2><p>People who can sign in. Administrators see everything and can change this server.</p></header>
   <ul class="admin-list" id="user-list">
   {{#users}}
-    <li class="user-row" data-user-id="{{id}}" data-username="{{name}}" data-email="{{email}}" data-role="{{role}}">
+    <li class="user-row" data-user-id="{{id}}" data-username="{{name}}" data-email="{{email}}" data-role="{{role}}" data-storage-limit="{{storage_limit_gb}}">
       <span class="avatar" aria-hidden="true"></span>
-      <div class="admin-item"><strong>{{name}}</strong>{{#is_self}} <small>(you)</small>{{/is_self}}<p>{{#email}}{{email}}{{/email}}{{^email}}No email address{{/email}}</p></div>
+      <div class="admin-item"><strong>{{name}}</strong>{{#is_self}} <small>(you)</small>{{/is_self}}<p>{{#email}}{{email}}{{/email}}{{^email}}No email address{{/email}}{{#storage}} · {{storage}}{{/storage}}</p></div>
       <span class="badge {{#is_admin}}badge-info{{/is_admin}}{{^is_admin}}badge-neutral{{/is_admin}}">{{#is_admin}}Administrator{{/is_admin}}{{^is_admin}}User{{/is_admin}}</span>
       <div class="admin-buttons">
         {{^is_self}}<a class="btn btn-sm" href="/messages?recipient={{id}}">Message</a>{{/is_self}}
@@ -39,6 +39,7 @@
       <label>Name <input id="new-username" required autocomplete="off"></label>
       <label>Password <input id="new-password" type="password" required autocomplete="new-password"></label>
       <label>Role <select id="new-role"><option value="User">User</option><option value="Admin">Administrator</option></select></label>
+      <label>Storage limit in GB <input id="new-storage" type="number" min="0" max="1000000" value="0" required title="0 means no limit"></label>
       <button type="submit" class="btn btn-primary">Add user</button>
     </div>
   </form>
@@ -127,6 +128,8 @@
     <h2 id="user-dialog-title"></h2>
     <label>Email <input id="edit-email" type="email" autocomplete="off"></label>
     <label>Role <select id="edit-role"><option value="User">User</option><option value="Admin">Administrator</option></select></label>
+    <label>Storage limit in GB <input id="edit-storage" type="number" min="0" max="1000000" required></label>
+    <p class="admin-hint">0 means no limit. Downloads above it wait until there is room.</p>
     <p id="edit-self" class="admin-hint" hidden>You cannot change your own role.</p>
     <div class="admin-buttons"><button type="button" class="btn" id="edit-cancel">Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
   </form>
@@ -241,6 +244,7 @@ $('user-list').addEventListener('click', event => {
   $('user-dialog-title').textContent = `Edit ${username}`;
   $('edit-email').value = email;
   $('edit-role').value = role;
+  $('edit-storage').value = row.dataset.storageLimit || 0;
   $('edit-role').disabled = 'self' in button.dataset;
   $('edit-self').hidden = !$('edit-role').disabled;
   $('user-dialog').showModal();
@@ -249,12 +253,12 @@ $('edit-cancel').addEventListener('click', () => $('user-dialog').close());
 $('user-edit').addEventListener('submit', event => {
   event.preventDefault();
   $('user-dialog').close();
-  change(`/admin/users/${encodeURIComponent(editing.userId)}`, 'PUT', {email: $('edit-email').value.trim(), role: $('edit-role').value}, `Saved ${editing.username}`);
+  change(`/admin/users/${encodeURIComponent(editing.userId)}`, 'PUT', {email: $('edit-email').value.trim(), role: $('edit-role').value, storage_limit_gb: Number($('edit-storage').value)}, `Saved ${editing.username}`);
 });
 $('user-form').addEventListener('submit', event => {
   event.preventDefault();
   const username = $('new-username').value.trim();
-  if (username) change('/admin/users', 'POST', {username, password: $('new-password').value, role: $('new-role').value}, `Added ${username}`);
+  if (username) change('/admin/users', 'POST', {username, password: $('new-password').value, role: $('new-role').value, storage_limit_gb: Number($('new-storage').value)}, `Added ${username}`);
 });
 
 // ---- Feeds and folders
@@ -279,7 +283,7 @@ async function loadBackups() {
     $('backup-list').replaceChildren(...backups.sort((a, b) => b.filename.localeCompare(a.filename)).map(backup => {
       const line = make('li'), item = make('div', 'admin-item'), buttons = make('div', 'admin-buttons');
       const date = backup.timestamp.replace(/^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)$/, '$1-$2-$3 $4:$5:$6 UTC');
-      item.append(make('strong', '', date), make('p', '', formatBytes(backup.size)));
+      item.append(make('strong', '', date), make('p', '', formatBytes(backup.size) + (backup.automatic ? ' · automatic' : '')));
       const download = make('a', 'btn btn-sm', 'Download'), restore = make('button', 'btn btn-sm btn-danger-outline', 'Restore');
       download.href = '/api/admin/backup/' + encodeURIComponent(backup.filename);
       restore.type = 'button';

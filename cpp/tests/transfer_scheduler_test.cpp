@@ -1175,3 +1175,194 @@ TEST(TransferScheduler, MeasuresFreeSpaceOfAFolderThatDoesNotExistYet)
     scheduler.poll();
     EXPECT_TRUE(TransferScheduler::waits_for_space(*manager.find_by_id("real")));
 }
+
+TEST(SpeedScheduleTest, KnowsItsHours)
+{
+    const auto at = [](int weekday, int hour, int minute = 0) {
+        std::tm time{};
+        time.tm_wday = weekday;  // From Sunday
+        time.tm_hour = hour;
+        time.tm_min = minute;
+        return time;
+    };
+    SpeedSchedule schedule;
+    schedule.from = 8 * 60;
+    schedule.to = 17 * 60 + 30;
+    schedule.days[0] = true;  // Monday
+    EXPECT_FALSE(schedule.active(at(1, 9)));
+    schedule.enabled = true;
+    EXPECT_FALSE(schedule.active(at(1, 7, 59)));
+    EXPECT_TRUE(schedule.active(at(1, 8)));
+    EXPECT_TRUE(schedule.active(at(1, 17, 29)));
+    EXPECT_FALSE(schedule.active(at(1, 17, 30)));
+    EXPECT_FALSE(schedule.active(at(2, 9)));
+
+    schedule.from = 22 * 60;  // Past midnight, from Monday to Tuesday
+    schedule.to = 6 * 60;
+    EXPECT_TRUE(schedule.active(at(1, 23)));
+    EXPECT_TRUE(schedule.active(at(2, 5, 59)));
+    EXPECT_FALSE(schedule.active(at(2, 6)));
+    EXPECT_FALSE(schedule.active(at(1, 5)));
+    EXPECT_FALSE(schedule.active(at(2, 23)));
+
+    schedule.from = schedule.to;  // All day
+    EXPECT_TRUE(schedule.active(at(1, 0)));
+    EXPECT_FALSE(schedule.active(at(0, 12)));
+    schedule.days = {};
+    schedule.days[6] = true;  // Sunday into Monday
+    schedule.from = 23 * 60;
+    schedule.to = 60;
+    EXPECT_TRUE(schedule.active(at(0, 23)));
+    EXPECT_TRUE(schedule.active(at(1, 0, 30)));
+
+    EXPECT_EQ(SpeedSchedule::parse_time("08:30"), 510);
+    for (const auto* text : {"", "8:30", "24:00", "12:60", "ab:cd", "12:3", "12-30", "12:300"})
+        EXPECT_FALSE(SpeedSchedule::parse_time(text).has_value()) << text;
+}
+
+namespace
+{
+class LimitedFetcher final : public MockFetcherEngine
+{
+public:
+    using MockFetcherEngine::MockFetcherEngine;
+    void set_limits(const std::string& id, const TransferLimits& value) override { limits[id] = value; }
+    std::optional<TransferStats> stats(const std::string& id) override
+    {
+        return status(id) ? std::optional(progress[id]) : std::nullopt;
+    }
+    std::optional<TransferStatus> status(const std::string& id) override
+    {
+        return ended.contains(id) ? std::optional(ended[id]) : MockFetcherEngine::status(id);
+    }
+    std::optional<std::string> output_path(const std::string& id) override { return "/downloads/" + id + ".bin"; }
+    std::string error(const std::string&) override { return "No such file"; }
+    std::unordered_map<std::string, TransferLimits> limits;
+    std::unordered_map<std::string, TransferStats> progress;
+    std::unordered_map<std::string, TransferStatus> ended;
+};
+
+class SharedServerTest : public ::testing::Test
+{
+protected:
+    void add(const std::string& id, const std::string& owner = "ann")
+    {
+        Transfer transfer;
+        transfer.id = id;
+        transfer.owner_user_id = owner;
+        transfer.source = "https://example.com/" + id;
+        transfer.destination = "/downloads";
+        manager.enqueue(transfer);
+    }
+    TransferStatus status(const std::string& id) { return manager.find_by_id(id)->status; }
+    std::string reason(const std::string& id) { return manager.find_by_id(id)->error_message; }
+
+    static constexpr std::int64_t kGigabyte = 1024 * 1024 * 1024;
+    InMemoryEventBus bus;
+    LimitedFetcher fetcher{bus};
+    tf::infrastructure::persistence::SqliteDatabase db{":memory:"};
+    struct Schema { explicit Schema(tf::infrastructure::persistence::SqliteDatabase& d) { tf::infrastructure::persistence::SchemaManager::initialize(d); } } schema{db};
+    tf::infrastructure::persistence::SqliteTransferRepository repo{db};
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager{repo, queue, bus};
+    TransferScheduler scheduler{queue, manager, bus, nullptr, &fetcher, nullptr, nullptr};
+};
+} // namespace
+
+TEST_F(SharedServerTest, SharesTheScheduledSpeedAndFreesItLater)
+{
+    std::tm now{};
+    now.tm_wday = 1;
+    now.tm_hour = 12;
+    scheduler.configure_clock([&] { return now; });
+    TransferPolicy policy;
+    policy.default_limits.max_upload_rate = 5000;
+    policy.schedule = {.enabled = true, .from = 8 * 60, .to = 18 * 60, .days = {true}, .max_download_rate = 300000, .max_upload_rate = 100000};
+    scheduler.configure_policy(policy);
+
+    add("a");
+    scheduler.poll();
+    scheduler.poll();
+    EXPECT_EQ(fetcher.limits["a"].max_download_rate, 300000);
+    EXPECT_EQ(fetcher.limits["a"].max_upload_rate, 5000);  // Its own limit is lower
+    add("b");
+    add("c");
+    scheduler.poll();
+    scheduler.poll();
+    for (const auto* id : {"a", "b", "c"}) EXPECT_EQ(fetcher.limits[id].max_download_rate, 100000) << id;
+    scheduler.pause("c");
+    scheduler.poll();
+    EXPECT_EQ(fetcher.limits["a"].max_download_rate, 150000);
+
+    now.tm_hour = 18;
+    scheduler.poll();
+    EXPECT_EQ(fetcher.limits["a"].max_download_rate, 0);  // Full speed
+    EXPECT_EQ(fetcher.limits["a"].max_upload_rate, 5000);
+}
+
+TEST_F(SharedServerTest, UsersStayWithinTheirStorage)
+{
+    std::unordered_map<std::string, std::int64_t> limit{{"ann", 10 * kGigabyte}}, stored{{"ann", 6 * kGigabyte}};
+    scheduler.configure_storage([&](const std::string& user) { return limit[user]; },
+                                [&](const std::string& user) { return stored[user]; });
+    add("big");
+    add("small");
+    add("bobs", "bob");  // Without a limit
+    scheduler.poll();
+    fetcher.progress["big"].total_bytes = 5 * kGigabyte;
+    fetcher.progress["small"].total_bytes = 2 * kGigabyte;
+    fetcher.progress["bobs"].total_bytes = 500 * kGigabyte;
+    scheduler.poll();
+    EXPECT_EQ(status("big"), TransferStatus::Paused);
+    EXPECT_EQ(reason("big"), "Storage limit: this needs 5.0 GB more, but only 4.0 GB of 10.0 GB are left. "
+                             "Continues by itself when there is room.");
+    EXPECT_EQ(status("small"), TransferStatus::Running);
+    EXPECT_EQ(status("bobs"), TransferStatus::Running);
+
+    // What is still being downloaded counts, and does not count twice.
+    fetcher.progress["small"].downloaded_bytes = 2 * kGigabyte - 1;
+    EXPECT_EQ(scheduler.storage_used("ann"), 8 * kGigabyte - 1);
+    scheduler.poll();
+    EXPECT_EQ(status("small"), TransferStatus::Running);
+
+    stored["ann"] = 10 * kGigabyte;
+    scheduler.poll();
+    EXPECT_EQ(status("small"), TransferStatus::Paused);
+    EXPECT_TRUE(reason("small").starts_with("Storage limit reached: ")) << reason("small");
+    add("later");
+    scheduler.poll();
+    EXPECT_EQ(status("later"), TransferStatus::Paused);
+
+    stored["ann"] = 0;  // Files were deleted
+    scheduler.poll();
+    for (const auto* id : {"big", "small", "later"}) EXPECT_EQ(status(id), TransferStatus::Running) << id;
+}
+
+TEST_F(SharedServerTest, TellsAboutTheEndOfTransfers)
+{
+    std::vector<std::string> notices;
+    scheduler.configure_notices([&](TransferNotice notice, const Transfer& transfer, const std::string& path) {
+        notices.push_back(std::to_string(static_cast<int>(notice)) + " " + transfer.id + " " + path + transfer.error_message);
+    });
+    for (const auto* id : {"good", "bad", "stopped"}) add(id);
+    scheduler.poll();
+    EXPECT_TRUE(notices.empty());
+    ASSERT_TRUE(scheduler.cancel("stopped"));  // By its user, who knows
+    fetcher.ended["good"] = TransferStatus::Completed;
+    scheduler.poll();
+    fetcher.ended["bad"] = TransferStatus::Failed;
+    scheduler.poll();
+    scheduler.poll();
+    EXPECT_EQ(notices, (std::vector<std::string>{"0 good /downloads/good.bin", "1 bad No such file"}));
+
+    notices.clear();
+    scheduler.configure_free_space([](const auto&) { return std::optional<std::uint64_t>(0); });
+    TransferPolicy policy;
+    policy.min_free_bytes = 1;
+    scheduler.configure_policy(policy);
+    add("w1");
+    add("w2");
+    scheduler.poll();
+    ASSERT_EQ(notices.size(), 1u);  // One message is enough
+    EXPECT_TRUE(notices[0].starts_with("2 w1")) << notices[0];
+}

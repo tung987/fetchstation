@@ -1,5 +1,5 @@
 <h1>Profile</h1>
-<section><h2>Account</h2><p>Username: {{username}}</p><p>Role: {{role}}</p><p>Email: {{email}}</p></section>
+<section><h2>Account</h2><p>Username: {{username}}</p><p>Role: {{role}}</p><p>Email: {{email}}</p>{{#storage}}<p>Storage: {{storage}}</p>{{/storage}}</section>
 <section><h2>Transfers</h2><ul>
 {{#counts}}
   <li>{{status}}: {{count}}</li>

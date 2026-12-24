@@ -3,6 +3,7 @@
 #include "shared_controller_base.hpp"
 #include "../../application/admin_settings.hpp"
 #include "../../application/activity_logger.hpp"
+#include "../notifier.hpp"
 
 namespace tf::infrastructure::web
 {
@@ -14,11 +15,16 @@ public:
     ADD_METHOD_TO(AdminSettingsController::get_category, "/api/admin/settings/{1}", drogon::Get);
     ADD_METHOD_TO(AdminSettingsController::put_category, "/api/admin/settings/{1}", drogon::Put);
     ADD_METHOD_TO(AdminSettingsController::reset_category, "/api/admin/settings/{1}", drogon::Delete);
+    ADD_METHOD_TO(AdminSettingsController::test_notification, "/api/admin/notify/test", drogon::Post);
     METHOD_LIST_END
 
     explicit AdminSettingsController(tf::application::AdminSettings& settings,
-                                     tf::application::ActivityLogger* logger = nullptr)
-        : settings_(settings), logger_(logger) {}
+                                     tf::application::ActivityLogger* logger = nullptr,
+                                     tf::infrastructure::Notifier* notifier = nullptr)
+        : notifier_(notifier), logger_(logger), settings_(settings) {}
+
+    // Shown instead of a saved password. Sent back unchanged, it is kept.
+    static constexpr const char* kHidden = "********";
 
     void page(const drogon::HttpRequestPtr& request,
               std::function<void(const drogon::HttpResponsePtr&)>&& callback)
@@ -42,7 +48,7 @@ public:
             callback(error(drogon::k403Forbidden));
             return;
         }
-        try { callback(SharedControllerBase::create_json_response(settings_.get(category))); }
+        try { callback(SharedControllerBase::create_json_response(visible(category))); }
         catch (const std::invalid_argument&) { callback(error(drogon::k404NotFound)); }
     }
 
@@ -56,7 +62,11 @@ public:
             return;
         }
         const auto body = request->getJsonObject();
-        if (!body || !settings_.update(category, *body))
+        Json::Value changes = body ? *body : Json::Value();
+        if (changes.isObject())
+            for (const auto& key : changes.getMemberNames())
+                if (tf::application::AdminSettings::is_secret(key) && changes[key] == kHidden) changes.removeMember(key);
+        if (!body || !settings_.update(category, changes))
         {
             callback(error(drogon::k400BadRequest));
             return;
@@ -64,7 +74,7 @@ public:
         if (logger_)
             logger_->log(SharedControllerBase::get_user_id(request),
                          "admin.settings_changed", category, request->peerAddr().toIp());
-        callback(SharedControllerBase::create_json_response(settings_.get(category)));
+        callback(SharedControllerBase::create_json_response(visible(category)));
     }
 
     void reset_category(const drogon::HttpRequestPtr& request,
@@ -83,12 +93,45 @@ public:
             if (logger_)
                 logger_->log(SharedControllerBase::get_user_id(request),
                              "admin.settings_changed", category, request->peerAddr().toIp());
-            callback(SharedControllerBase::create_json_response(settings_.get(category)));
+            callback(SharedControllerBase::create_json_response(visible(category)));
         }
         catch (const std::invalid_argument&) { callback(error(drogon::k404NotFound)); }
     }
 
+    // Sends a message to every service that is set up and reports each result.
+    void test_notification(const drogon::HttpRequestPtr& request,
+                           std::function<void(const drogon::HttpResponsePtr&)>&& callback)
+    {
+        if (!authorized(request) || !notifier_)
+        {
+            callback(error(drogon::k403Forbidden));
+            return;
+        }
+        notifier_->send({"test", "Test message", "Notifications from this server work."},
+            [callback = std::move(callback)](const tf::infrastructure::Notifier::Results& results) {
+                Json::Value body;
+                body["results"] = Json::arrayValue;
+                for (const auto& [service, problem] : results)
+                {
+                    Json::Value entry;
+                    entry["service"] = service;
+                    entry["error"] = problem;
+                    body["results"].append(entry);
+                }
+                callback(SharedControllerBase::create_json_response(body));
+            });
+    }
+
 private:
+    Json::Value visible(const std::string& category) const
+    {
+        auto values = settings_.get(category);
+        for (const auto& key : values.getMemberNames())
+            if (tf::application::AdminSettings::is_secret(key) && !values[key].asString().empty()) values[key] = kHidden;
+        return values;
+    }
+
+    tf::infrastructure::Notifier* notifier_{};
     tf::application::ActivityLogger* logger_{};
     static bool authorized(const drogon::HttpRequestPtr& request)
     {

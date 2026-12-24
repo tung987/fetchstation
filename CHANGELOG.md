@@ -2,6 +2,25 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.3.0
+
+### Added
+
+- Notifications by Telegram, ntfy, email or a webhook when a download finishes, fails
+  or waits for space. Set them up under **Settings > Notifications**, with a test
+  button.
+- RSS filters choose which new feed items are downloaded.
+- A speed schedule: a limit for all transfers together during chosen hours and days.
+- Automatic backups of the database, daily and on by default. The last 7 are kept, and
+  backups made by hand are never deleted.
+- Torrents can use a VPN interface or a SOCKS5 proxy. They do not go around it when it
+  is missing.
+- A storage limit for each user. Downloads above it wait until there is room.
+
+### Changed
+
+- The Docker image knows all time zones. Set yours with `TZ` in `cpp/.env`.
+
 ## 2.2.0
 
 ### Added

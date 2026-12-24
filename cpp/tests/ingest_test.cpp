@@ -79,6 +79,45 @@ TEST(RssDownloaderTest, DownloadsOnlyItemsThatAppearLaterAndOnlyWhenEnabled)
     EXPECT_FALSE(rss.refresh("https://unknown.example/feed"));
 }
 
+TEST(RssFilterTest, ChoosesByWords)
+{
+    using tf::application::RssFilter;
+    EXPECT_TRUE(RssFilter().wants("Anything", "https://a.org/feed"));
+    const RssFilter filter({"ubuntu 24.04 -beta", "", "  ", "feed:Debian netinst"}, {"arm64", "feed:spam"});
+    EXPECT_TRUE(filter.wants("Ubuntu-24.04-desktop", "https://a.org/feed"));
+    EXPECT_FALSE(filter.wants("ubuntu 24.04 BETA", "https://a.org/feed"));
+    EXPECT_FALSE(filter.wants("ubuntu 22.04", "https://a.org/feed"));
+    EXPECT_FALSE(filter.wants("ubuntu 24.04 arm64", "https://a.org/feed"));
+    EXPECT_FALSE(filter.wants("ubuntu 24.04", "https://spam.org/feed"));
+    EXPECT_TRUE(filter.wants("netinst 13", "https://debian.org/feed"));
+    EXPECT_FALSE(filter.wants("netinst 13", "https://a.org/feed"));
+    EXPECT_FALSE(filter.wants("", "https://a.org/feed"));
+    EXPECT_TRUE(RssFilter({""}, {""}).wants("Anything", "https://a.org/feed"));
+}
+
+TEST(RssDownloaderTest, DownloadsOnlyWhatTheFilterWants)
+{
+    std::atomic<bool> more{false};
+    HttpServer server([&](const Request&) {
+        std::string body = "<rss><item><title>old</title><link>https://x.org/0.zip</link></item>";
+        if (more) body += "<item><title>Good one</title><link>https://x.org/1.zip</link></item>"
+                          "<item><title>Other</title><link>https://x.org/2.zip</link></item>";
+        return Response{200, body + "</rss>"};
+    });
+    persistence::SqliteDatabase database(":memory:");
+    persistence::SchemaManager::initialize(database);
+    persistence::SqliteRssRepository repository(database);
+    std::vector<std::string> added;
+    RssDownloader rss(repository, [&](const std::string& source) { added.push_back(source); return true; });
+    rss.set_auto_download(true);
+    rss.set_filter({{"good"}, {}});
+    rss.add_feed(server.url("/feed"));
+    more = true;
+    rss.scan_new_entries();
+    EXPECT_EQ(added, std::vector<std::string>{"https://x.org/1.zip"});
+    EXPECT_EQ(repository.items(server.url("/feed")).size(), 3u);  // All are listed
+}
+
 TEST(WatchDirectoryTest, TakesEachTorrentOnce)
 {
     TemporaryDirectory watched, uploads;

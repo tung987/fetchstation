@@ -82,3 +82,34 @@ TEST(SqliteBackupTest, RestoresABackupOfAnOlderVersion)
     }
     fs::remove_all(root);
 }
+
+TEST(SqliteBackupTest, AutomaticBackupsKeepTheirNumberAndLeaveOthersAlone)
+{
+    const auto root = fs::temp_directory_path() /
+        ("tf_autobackup_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root);
+    {
+        SqliteDatabase db((root / "current.db").string());
+        SqliteBackup backup(db, root / "backups");
+        const auto manual = backup.create();
+        EXPECT_FALSE(SqliteBackup::is_automatic(manual));
+        fs::create_directories(root / "backups");
+        for (const auto* old : {"backup_20200101_000000_5_1.db", "backup_20200102_000000_123456_1.db", "backup_20200103_000000_7.db"})
+            fs::copy_file(root / "backups" / manual, root / "backups" / old);
+
+        EXPECT_TRUE(backup.create_if_due(std::chrono::hours(24), 2));
+        EXPECT_FALSE(backup.create_if_due(std::chrono::hours(24), 2));  // Not due again
+        std::vector<std::string> automatic, others;
+        for (const auto& entry : backup.list())
+            (SqliteBackup::is_automatic(entry.filename) ? automatic : others).push_back(entry.filename);
+        ASSERT_EQ(automatic.size(), 2u);
+        EXPECT_EQ(automatic[1], "backup_20200102_000000_123456_1.db");
+        EXPECT_EQ(others, (std::vector<std::string>{manual, "backup_20200103_000000_7.db"}));
+        EXPECT_NO_THROW(backup.restore(automatic[0]));
+        EXPECT_TRUE(backup.create_if_due(std::chrono::seconds(0), 1));
+        int left = 0;
+        for (const auto& entry : backup.list()) left += SqliteBackup::is_automatic(entry.filename);
+        EXPECT_EQ(left, 1);
+    }
+    fs::remove_all(root);
+}

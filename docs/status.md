@@ -1,6 +1,6 @@
 # Project status
 
-Current version: 2.2.0, see the [changelog](../CHANGELOG.md). `project(... VERSION ...)`
+Current version: 2.3.0, see the [changelog](../CHANGELOG.md). `project(... VERSION ...)`
 in `cpp/CMakeLists.txt` sets it for the whole program.
 
 Last assessed on 2026-12-23. All 282 C++ tests and the 145 checks of

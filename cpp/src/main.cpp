@@ -15,6 +15,8 @@
 #include "application/transfer_scheduler.hpp"
 #include "application/transfer_logger.hpp"
 #include "infrastructure/config.hpp"
+#include "infrastructure/notifier.hpp"
+#include "infrastructure/persistence/sqlite_storage_ledger.hpp"
 #include "infrastructure/rss_downloader.hpp"
 #include "infrastructure/persistence/sqlite_rss_repository.hpp"
 #include "infrastructure/web/rss_reader_controller.hpp"
@@ -77,6 +79,7 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <tuple>
 #include <thread>
 #include <chrono>
 #include <atomic>
@@ -289,8 +292,18 @@ int main(int argc, char* argv[])
     std::unique_ptr<tf::infrastructure::engines::LibcurlFetcherEngine> fetcher_engine;
     std::unique_ptr<tf::infrastructure::engines::YoutubeEngine> youtube_engine;
     std::unique_ptr<tf::infrastructure::engines::Ed2kEngine> ed2k_engine;
+    const auto torrent_network = [&] {
+        const auto network = admin_settings.get("network");
+        tf::infrastructure::engines::TorrentNetwork result;
+        result.network_interface = network["torrent_interface"].asString();
+        std::tie(result.proxy_host, result.proxy_port) =
+            tf::application::AdminSettings::parse_address(network["torrent_proxy"].asString());
+        result.proxy_user = network["torrent_proxy_user"].asString();
+        result.proxy_password = network["torrent_proxy_password"].asString();
+        return result;
+    };
     if (config.bittorrent_enabled)
-        bt_engine = std::make_unique<tf::infrastructure::engines::LibTorrentEngine>(event_bus, state_directory);
+        bt_engine = std::make_unique<tf::infrastructure::engines::LibTorrentEngine>(event_bus, state_directory, torrent_network());
     if (config.http_enabled)
         fetcher_engine = std::make_unique<tf::infrastructure::engines::LibcurlFetcherEngine>(event_bus, &cookie_repo);
     if (config.youtube_enabled)
@@ -314,6 +327,42 @@ int main(int argc, char* argv[])
 
     tf::infrastructure::persistence::SqliteTransferSettingsRepository transfer_settings_repo(database);
     scheduler.configure_settings(transfer_settings_repo);
+
+    // Storage of each user
+    tf::infrastructure::persistence::SqliteStorageLedger storage_ledger(database, std::chrono::seconds(10));
+    const auto record_storage = [&](const tf::domain::Transfer& transfer, const std::string& path) {
+        try { storage_ledger.record(transfer.owner_user_id, path, transfer.total_bytes); }
+        catch (const std::exception& error) { std::cerr << "Storage: " << error.what() << '\n'; }
+    };
+    // Includes what was downloaded before there was a record.
+    for (const auto& transfer : transfer_repo.list())
+        if (transfer.status == tf::domain::TransferStatus::Completed) record_storage(transfer, scheduler.stored_path(transfer));
+    scheduler.configure_storage(
+        [&](const std::string& user_id) {
+            const auto user = user_repo.find_by_id(user_id);
+            return user ? std::int64_t{user->storage_limit_gb} * 1024 * 1024 * 1024 : 0;
+        },
+        [&](const std::string& user_id) { return storage_ledger.stored(user_id); });
+    const auto storage_used = [&](const std::string& user_id) { return scheduler.storage_used(user_id); };
+
+    // Notifications
+    tf::infrastructure::Notifier notifier;
+    std::atomic<bool> notify_completed{true}, notify_failed{true}, notify_waiting{true};
+    scheduler.configure_notices([&](tf::application::TransferNotice notice, const tf::domain::Transfer& transfer, const std::string& path) {
+        using tf::application::TransferNotice;
+        const auto name = path.empty() ? tf::infrastructure::web::SharedControllerBase::display_name(transfer.source)
+                                       : std::filesystem::path(path).filename().string();
+        if (notice == TransferNotice::Completed)
+        {
+            record_storage(transfer, path);
+            if (notify_completed) notifier.send({"completed", "Download finished", name});
+        }
+        else if (notice == TransferNotice::Failed)
+        {
+            if (notify_failed) notifier.send({"failed", "Download failed", name + "\n" + transfer.error_message});
+        }
+        else if (notify_waiting) notifier.send({"waiting", "Downloads are waiting", name + "\n" + transfer.error_message});
+    });
 
     // Transfer service with scheduler integration
     tf::application::DefaultTransferService transfer_service(
@@ -358,7 +407,37 @@ int main(int argc, char* argv[])
         policy.default_limits.max_download_rate = transfer["default_max_download_rate"].asInt();
         policy.default_limits.max_connections = transfer["default_max_connections"].asInt();
         policy.default_limits.seed_on_complete = control["seed_on_complete"].asBool();
+        const auto schedule = admin_settings.get("schedule");
+        policy.schedule.enabled = schedule["schedule_enabled"].asBool();
+        policy.schedule.from = tf::application::SpeedSchedule::parse_time(schedule["schedule_from"].asString()).value_or(0);
+        policy.schedule.to = tf::application::SpeedSchedule::parse_time(schedule["schedule_to"].asString()).value_or(0);
+        for (const auto& day : schedule["schedule_days"])
+            for (std::size_t i = 0; i < policy.schedule.days.size(); ++i)
+                if (day.asString() == tf::application::SpeedSchedule::kDays[i]) policy.schedule.days[i] = true;
+        policy.schedule.max_download_rate = schedule["schedule_download_rate"].asInt();
+        policy.schedule.max_upload_rate = schedule["schedule_upload_rate"].asInt();
         scheduler.configure_policy(policy);
+
+        const auto notify = admin_settings.get("notify");
+        notify_completed = notify["notify_completed"].asBool();
+        notify_failed = notify["notify_failed"].asBool();
+        notify_waiting = notify["notify_waiting"].asBool();
+        notifier.configure({
+            .telegram_token = notify["telegram_token"].asString(), .telegram_chat = notify["telegram_chat"].asString(),
+            .ntfy_url = notify["ntfy_url"].asString(), .ntfy_token = notify["ntfy_token"].asString(),
+            .webhook_url = notify["webhook_url"].asString(),
+            .smtp_url = notify["smtp_url"].asString(), .smtp_user = notify["smtp_user"].asString(),
+            .smtp_password = notify["smtp_password"].asString(),
+            .email_from = notify["email_from"].asString(), .email_to = notify["email_to"].asString()});
+
+        const auto rss = admin_settings.get("rss");
+        const auto lines = [&](const char* key) {
+            std::vector<std::string> result;
+            for (const auto& line : rss[key]) result.push_back(line.asString());
+            return result;
+        };
+        rss_dl.set_filter({lines("rss_include"), lines("rss_exclude")});
+        if (bt_engine) bt_engine->configure_network(torrent_network());
 
         tf::application::DefaultTransferService::Defaults defaults;
         defaults.auto_start = transfer["auto_start_on_add"].asBool();
@@ -424,7 +503,9 @@ int main(int argc, char* argv[])
     drogon::app().registerController(auth_ctrl);
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::RssReaderController>(rss_repo, rss_dl, transfer_service, user_repo));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::ActivityController>(activity_logger, user_repo, &transfer_repo));
-    drogon::app().registerController(std::make_shared<tf::infrastructure::web::ProfileController>(user_repo, transfer_repo, hasher, &profile_repo, &cookie_repo, &settings_repo, &admin_settings));
+    auto profile_ctrl = std::make_shared<tf::infrastructure::web::ProfileController>(user_repo, transfer_repo, hasher, &profile_repo, &cookie_repo, &settings_repo, &admin_settings);
+    profile_ctrl->configure_storage(storage_used);
+    drogon::app().registerController(profile_ctrl);
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::TransferProfileController>(profile_repo, user_repo));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::UserCookieController>(cookie_repo, user_repo));
     drogon::app().registerController(transfer_ctrl);
@@ -473,7 +554,7 @@ int main(int argc, char* argv[])
     auto admin_ctrl = std::make_shared<tf::infrastructure::web::AdminController>(
         user_repo, settings_repo, hasher, &rss_dl, &watch_mgr, &activity_logger, protocols);
     drogon::app().registerController(admin_ctrl);
-    drogon::app().registerController(std::make_shared<tf::infrastructure::web::AdminSettingsController>(admin_settings, &activity_logger));
+    drogon::app().registerController(std::make_shared<tf::infrastructure::web::AdminSettingsController>(admin_settings, &activity_logger, &notifier));
     drogon::app().registerController(
         std::make_shared<tf::infrastructure::web::AdminLinksController>(link_repo));
     drogon::app().registerController(
@@ -481,6 +562,7 @@ int main(int argc, char* argv[])
 
     auto admin_html_ctrl = std::make_shared<tf::infrastructure::web::AdminHtmlController>(
         user_repo, &rss_dl, &watch_mgr, protocols);
+    admin_html_ctrl->configure_storage(storage_used);
     drogon::app().registerController(admin_html_ctrl);
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::MaintenanceController>(
         maintenance, config.upload_dir));
@@ -573,10 +655,31 @@ int main(int argc, char* argv[])
         }
     });
 
+    std::thread backup_thread([&] {
+        while (running)
+        {
+            auto pause = std::chrono::minutes(1);
+            try
+            {
+                const auto backup = admin_settings.get("backup");
+                if (backup["backup_enabled"].asBool())
+                    backup_service.create_if_due(std::chrono::hours(backup["backup_interval_hours"].asInt()),
+                                                 static_cast<std::size_t>(backup["backup_keep"].asInt()));
+            }
+            catch (const std::exception& error)
+            {
+                std::cerr << "Automatic backup: " << error.what() << '\n';
+                notifier.send({"failed", "Automatic backup failed", error.what()});
+                pause = std::chrono::minutes(60);
+            }
+            sleep_while_running(pause);
+        }
+    });
+
     drogon::app().run();
 
     running = false;
     rss_dl.stop();
-    for (auto* thread : {&poll_thread, &watch_thread, &rss_thread}) thread->join();
+    for (auto* thread : {&poll_thread, &watch_thread, &rss_thread, &backup_thread}) thread->join();
     return 0;
 }

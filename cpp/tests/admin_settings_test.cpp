@@ -71,6 +71,33 @@ TEST(AdminSettings, UpdatesOverrideDefaultsWithTypeValidationAndReset)
     EXPECT_EQ(settings.get("server")["max_concurrent_transfers"].asInt(), 5);
 }
 
+TEST(AdminSettings, RefusesValuesThatCannotWork)
+{
+    infrastructure::persistence::SqliteDatabase database(":memory:");
+    infrastructure::persistence::SchemaManager::initialize(database);
+    infrastructure::persistence::SqliteAdminSettingsRepository repository(database);
+    application::AdminSettings settings(repository, infrastructure::AppConfig{});
+    const auto accepts = [&](const char* category, const char* key, const Json::Value& value) {
+        Json::Value changes;
+        changes[key] = value;
+        return settings.update(category, changes);
+    };
+    EXPECT_TRUE(accepts("schedule", "schedule_from", "07:30"));
+    EXPECT_FALSE(accepts("schedule", "schedule_from", "7:30"));
+    EXPECT_TRUE(accepts("network", "torrent_interface", "tun0"));
+    EXPECT_FALSE(accepts("network", "torrent_interface", "tun0,eth0"));
+    EXPECT_TRUE(accepts("network", "torrent_proxy", "proxy.example.com:1080"));
+    for (const auto* proxy : {"proxy", ":1080", "a:0", "a:99999", "a:", "a b:1", "socks5://a:1080"})
+        EXPECT_FALSE(accepts("network", "torrent_proxy", proxy)) << proxy;
+    EXPECT_TRUE(accepts("network", "torrent_proxy", ""));
+    EXPECT_FALSE(accepts("notify", "webhook_url", "file:///etc/passwd"));
+    EXPECT_TRUE(accepts("notify", "smtp_url", "smtps://mail.example.com:465"));
+    EXPECT_FALSE(accepts("notify", "smtp_url", "mail.example.com"));
+    EXPECT_FALSE(accepts("notify", "telegram_token", "1/../x"));
+    EXPECT_FALSE(accepts("notify", "ntfy_token", "a\r\nX: y"));
+    EXPECT_FALSE(accepts("backup", "backup_keep", 0));
+}
+
 TEST(AdminSettingsTemplate, ContainsAllSettingsTabsAndSaveControls)
 {
     const auto html = infrastructure::web::TemplateEngine::admin_settings_template();

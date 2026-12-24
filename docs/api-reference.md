@@ -121,8 +121,8 @@ curl -k -b cookies.txt -H "X-FS-CSRF: $token" -H 'Content-Type: application/json
 | Method | Path | Inputs | Response | Auth | Handler |
 |---|---|---|---|---|---|
 | GET | `/admin/users` | None | JSON | Admin | `admin_controller::user_list` |
-| POST | `/admin/users` | `password`, `role`, `username` | JSON | Admin | `admin_controller::add_user` |
-| PUT | `/admin/users/{1}` | `{1} (path)`, `email`, `role` | JSON | Admin | `admin_controller::edit_user` |
+| POST | `/admin/users` | `password`, `role`, `storage_limit_gb` (optional), `username` | JSON | Admin | `admin_controller::add_user` |
+| PUT | `/admin/users/{1}` | `{1} (path)`, `email`, `role`, `storage_limit_gb` (optional) | JSON | Admin | `admin_controller::edit_user` |
 | DELETE | `/admin/users/{1}` | `{1} (path)` | JSON | Admin | `admin_controller::remove_user` |
 | GET | `/admin/user-settings` | None | JSON | Admin | `admin_controller::user_settings` |
 | GET | `/admin/protocols` | None | JSON | Admin | `admin_controller::protocol_config` |
@@ -143,6 +143,7 @@ curl -k -b cookies.txt -H "X-FS-CSRF: $token" -H 'Content-Type: application/json
 | GET | `/api/admin/settings/{1}` | `{1} (path)` | JSON | Admin | `admin_settings_controller::get_category` |
 | PUT | `/api/admin/settings/{1}` | `{1} (path)` | JSON | Admin | `admin_settings_controller::put_category` |
 | DELETE | `/api/admin/settings/{1}` | `{1} (path)` | JSON | Admin | `admin_settings_controller::reset_category` |
+| POST | `/api/admin/notify/test` | None | JSON | Admin | `admin_settings_controller::test_notification` |
 | POST | `/api/admin/backup/create` | None | JSON | Admin | `backup_controller::create` |
 | GET | `/api/admin/backup/list` | None | JSON | Admin | `backup_controller::list` |
 | GET | `/api/admin/backup/{1}` | `{1} (path)` | Binary/file | Admin | `backup_controller::download` |

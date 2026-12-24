@@ -18,8 +18,8 @@ public:
     {
         constexpr const char* sql =
             "INSERT OR REPLACE INTO users "
-            "(id, username, password_hash, role, email, must_change_password) "
-            "VALUES (?, ?, ?, ?, ?, ?);";
+            "(id, username, password_hash, role, email, must_change_password, storage_limit_gb) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?);";
 
         sqlite3_stmt* statement = nullptr;
         sqlite3_prepare_v2(database_.handle(), sql, -1, &statement, nullptr);
@@ -31,6 +31,7 @@ public:
 
         sqlite3_bind_text(statement, 5, user.email.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_int(statement, 6, user.must_change_password);
+        sqlite3_bind_int(statement, 7, user.storage_limit_gb);
         sqlite3_step(statement);
         sqlite3_finalize(statement);
     }
@@ -38,7 +39,7 @@ public:
     bool create(const tf::domain::User& user) override
     {
         constexpr const char* sql =
-            "INSERT INTO users (id, username, password_hash, role, email, must_change_password) VALUES (?, ?, ?, ?, ?, ?)";
+            "INSERT INTO users (id, username, password_hash, role, email, must_change_password, storage_limit_gb) VALUES (?, ?, ?, ?, ?, ?, ?)";
         sqlite3_stmt* statement = nullptr;
         if (sqlite3_prepare_v2(database_.handle(), sql, -1, &statement, nullptr) != SQLITE_OK)
             return false;
@@ -48,6 +49,7 @@ public:
         sqlite3_bind_text(statement, 4, user.role == tf::domain::UserRole::Admin ? "Admin" : "User", -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(statement, 5, user.email.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_int(statement, 6, user.must_change_password);
+        sqlite3_bind_int(statement, 7, user.storage_limit_gb);
         const bool success = sqlite3_step(statement) == SQLITE_DONE;
         sqlite3_finalize(statement);
         return success;
@@ -69,6 +71,19 @@ public:
         return success;
     }
 
+    bool set_storage_limit(const std::string& user_id, int gigabytes) override
+    {
+        sqlite3_stmt* statement = nullptr;
+        if (sqlite3_prepare_v2(database_.handle(), "UPDATE users SET storage_limit_gb = ? WHERE id = ?",
+                               -1, &statement, nullptr) != SQLITE_OK)
+            return false;
+        sqlite3_bind_int(statement, 1, gigabytes);
+        sqlite3_bind_text(statement, 2, user_id.c_str(), -1, SQLITE_TRANSIENT);
+        const bool success = sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(database_.handle()) > 0;
+        sqlite3_finalize(statement);
+        return success;
+    }
+
     bool delete_user(const std::string& user_id) override
     {
         sqlite3_stmt* statement = nullptr;
@@ -85,7 +100,7 @@ public:
     std::optional<tf::domain::User> find_by_id(const std::string& id) override
     {
         constexpr const char* sql =
-            "SELECT id, username, password_hash, role, email, must_change_password "
+            "SELECT id, username, password_hash, role, email, must_change_password, storage_limit_gb "
             "FROM users WHERE id = ?;";
 
         sqlite3_stmt* statement = nullptr;
@@ -110,6 +125,7 @@ public:
         const auto* email = sqlite3_column_text(statement, 4);
         user.email = email ? reinterpret_cast<const char*>(email) : "";
         user.must_change_password = sqlite3_column_int(statement, 5) != 0;
+        user.storage_limit_gb = sqlite3_column_int(statement, 6);
         sqlite3_finalize(statement);
         return user;
     }
@@ -117,7 +133,7 @@ public:
     std::optional<tf::domain::User> find_by_username(const std::string& username) override
     {
         constexpr const char* sql =
-            "SELECT id, username, password_hash, role, email, must_change_password "
+            "SELECT id, username, password_hash, role, email, must_change_password, storage_limit_gb "
             "FROM users WHERE username = ?;";
 
         sqlite3_stmt* statement = nullptr;
@@ -142,6 +158,7 @@ public:
         const auto* email = sqlite3_column_text(statement, 4);
         user.email = email ? reinterpret_cast<const char*>(email) : "";
         user.must_change_password = sqlite3_column_int(statement, 5) != 0;
+        user.storage_limit_gb = sqlite3_column_int(statement, 6);
         sqlite3_finalize(statement);
         return user;
     }
@@ -149,7 +166,7 @@ public:
     std::vector<tf::domain::User> list_all() override
     {
         constexpr const char* sql =
-            "SELECT id, username, password_hash, role, email, must_change_password "
+            "SELECT id, username, password_hash, role, email, must_change_password, storage_limit_gb "
             "FROM users ORDER BY username;";
 
         sqlite3_stmt* statement = nullptr;
@@ -171,6 +188,7 @@ public:
             const auto* email = sqlite3_column_text(statement, 4);
             user.email = email ? reinterpret_cast<const char*>(email) : "";
             user.must_change_password = sqlite3_column_int(statement, 5) != 0;
+        user.storage_limit_gb = sqlite3_column_int(statement, 6);
             users.push_back(std::move(user));
         }
 

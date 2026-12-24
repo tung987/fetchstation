@@ -58,6 +58,7 @@ public:
         data["username"] = user->username;
         data["role"] = info["role"];
         data["email"] = user->email;
+        data["storage"] = SharedControllerBase::storage_text(*user, storage_used_);
         data["counts"] = Json::arrayValue;
         for (const auto* status : {"active", "queued", "paused", "completed", "failed"})
         {
@@ -91,6 +92,8 @@ public:
         callback(SharedControllerBase::create_response(TemplateEngine::page_template(
             "Profile", TemplateEngine::render("profile", data), "profile", user->username, extract_csrf_token(req))));
     }
+
+    void configure_storage(SharedControllerBase::StorageUsed used) { storage_used_ = std::move(used); }
 
     void data(const drogon::HttpRequestPtr& req,
               std::function<void(const drogon::HttpResponsePtr&)>&& callback)
@@ -264,6 +267,8 @@ public:
         result["success"] = true;
         callback(SharedControllerBase::create_json_response(result));
     }
+
+    SharedControllerBase::StorageUsed storage_used_;
 
     Json::Value profile_data(const tf::domain::User& user)
     {

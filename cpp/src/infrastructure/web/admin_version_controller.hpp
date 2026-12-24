@@ -4,6 +4,7 @@
 #include "shared_controller_base.hpp"
 
 #include <chrono>
+#include <ctime>
 #include <string>
 
 namespace tf::infrastructure::web
@@ -38,6 +39,12 @@ public:
         result["name"] = "FetchStation";
         result["version"] = TemplateEngine::version;
         result["build_date"] = __DATE__ " " __TIME__;
+        const auto now = std::time(nullptr);
+        std::tm local{};
+        ::localtime_r(&now, &local);
+        char clock[64]{};
+        std::strftime(clock, sizeof clock, "%A %H:%M (%Z)", &local);
+        result["server_time"] = clock;
         result["uptime_seconds"] = Json::Int64(
             std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::steady_clock::now() - started_at_).count());

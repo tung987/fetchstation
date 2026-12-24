@@ -270,6 +270,10 @@ TEST(TemplateEngine, AdminTemplateShowsUsers)
     EXPECT_NE(html.find("admin"), std::string::npos);
     EXPECT_NE(html.find("user1"), std::string::npos);
     EXPECT_NE(html.find("BitTorrent"), std::string::npos);
+
+    html = TemplateEngine::admin_template(R"([{"username":"ann","storage_limit_gb":50,"storage":"1.5 GB of 50 GB"}])", "[]", "[]", "[]");
+    EXPECT_NE(html.find("data-storage-limit=\"50\""), std::string::npos);
+    EXPECT_NE(html.find("1.5 GB of 50 GB"), std::string::npos);
 }
 
 TEST(TemplateEngine, TransferDetailHasNineTabsAndServerRenderedDetails)

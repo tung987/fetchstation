@@ -8,6 +8,7 @@
 #include "engine_test_support.hpp"
 
 #include <libtorrent/create_torrent.hpp>
+#include <cstring>
 
 using namespace tf::domain;
 using namespace tf::application;
@@ -271,6 +272,136 @@ TEST_F(TorrentTransfer, LoadsTorrentFromWebLink)
     engine.connect_peer("get", "127.0.0.1", seeder.listen_port());
     ASSERT_EQ(wait_for_end(engine, "get"), TransferStatus::Completed) << engine.error("get");
     EXPECT_TRUE(read_file(target.path / "shared.bin") == content);
+}
+
+namespace
+{
+// A SOCKS5 proxy for TCP that counts its connections.
+class SocksProxy
+{
+public:
+    SocksProxy() : socket_(listen_on_loopback(port)), thread_([this] {
+        for (int client; (client = ::accept(socket_, nullptr, nullptr)) >= 0;)
+        {
+            std::lock_guard lock(mutex_);
+            open_.push_back(client);
+            workers_.emplace_back([this, client] { serve(client); });
+        }
+    }) {}
+    ~SocksProxy()
+    {
+        ::shutdown(socket_, SHUT_RDWR);
+        thread_.join();
+        {
+            std::lock_guard lock(mutex_);
+            for (const int descriptor : open_) ::shutdown(descriptor, SHUT_RDWR);
+        }
+        for (auto& worker : workers_) worker.join();
+        for (const int descriptor : open_) ::close(descriptor);
+        ::close(socket_);
+    }
+    std::uint16_t port{0};
+    std::atomic<int> connections{0};
+
+private:
+    static bool read(int descriptor, unsigned char* data, std::size_t size)
+    {
+        return ::recv(descriptor, data, size, MSG_WAITALL) == static_cast<ssize_t>(size);
+    }
+    static void copy(int from, int to)
+    {
+        char data[16384];
+        for (ssize_t size; (size = ::recv(from, data, sizeof data, 0)) > 0;)
+            if (::send(to, data, static_cast<std::size_t>(size), MSG_NOSIGNAL) != size) break;
+        ::shutdown(to, SHUT_RDWR);
+        ::shutdown(from, SHUT_RDWR);
+    }
+    void serve(int client)
+    {
+        unsigned char data[300];
+        if (!read(client, data, 2) || !read(client, data + 2, data[1])) return;
+        (void)::send(client, "\x05\x00", 2, MSG_NOSIGNAL);
+        if (!read(client, data, 4)) return;
+        const bool connect = data[1] == 1;
+        sockaddr_in target{};
+        target.sin_family = AF_INET;
+        if (data[3] == 1) { if (!read(client, data, 4)) return; std::memcpy(&target.sin_addr, data, 4); }
+        else if (data[3] == 3)
+        {
+            if (!read(client, data, 1) || !read(client, data + 1, data[0])) return;
+            if (::inet_pton(AF_INET, std::string(reinterpret_cast<char*>(data + 1), data[0]).c_str(), &target.sin_addr) != 1) return;
+        }
+        else return;
+        if (!read(client, data, 2)) return;
+        std::memcpy(&target.sin_port, data, 2);
+        unsigned char reply[10]{5, static_cast<unsigned char>(connect ? 0 : 7), 0, 1};
+        const int server = connect ? ::socket(AF_INET, SOCK_STREAM, 0) : -1;
+        if (connect && ::connect(server, reinterpret_cast<sockaddr*>(&target), sizeof target) != 0) reply[1] = 5;
+        if (server >= 0) { std::lock_guard lock(mutex_); open_.push_back(server); }
+        (void)::send(client, reply, sizeof reply, MSG_NOSIGNAL);
+        if (reply[1]) { ::shutdown(client, SHUT_RDWR); return; }
+        ++connections;
+        std::thread back([&] { copy(server, client); });
+        copy(client, server);
+        back.join();
+    }
+    std::mutex mutex_;
+    std::vector<int> open_;
+    std::vector<std::thread> workers_;
+    int socket_;
+    std::thread thread_;
+};
+} // namespace
+
+TEST_F(TorrentTransfer, GoesThroughTheProxyOnly)
+{
+    SocksProxy proxy;
+    const auto encoded = read_file(torrent_file);
+    std::atomic<int> direct{0};
+    HttpServer server([&](const Request&) { ++direct; return Response{200, encoded}; });
+    LibTorrentEngine engine(bus, {}, {.proxy_host = "127.0.0.1", .proxy_port = proxy.port});
+    auto item = transfer("get", target.path);
+    item.source = server.url("/shared.torrent");  // Its link must use the proxy as well
+    engine.start(item);
+    ASSERT_TRUE(poll_until(engine, [&] { return !engine.files("get").empty(); })) << engine.error("get");
+    EXPECT_EQ(direct, 1);
+    EXPECT_GE(proxy.connections, 1);
+    const int before = proxy.connections;
+    engine.connect_peer("get", "127.0.0.1", seeder.listen_port());
+    ASSERT_EQ(wait_for_end(engine, "get"), TransferStatus::Completed) << engine.error("get");
+    EXPECT_TRUE(read_file(target.path / "shared.bin") == content);
+    EXPECT_GT(proxy.connections, before);
+}
+
+TEST_F(TorrentTransfer, DoesNotGoAroundAMissingProxyOrInterface)
+{
+    std::uint16_t unused = 0;
+    ::close(listen_on_loopback(unused));
+    std::atomic<int> direct{0};
+    HttpServer server([&](const Request&) { ++direct; return Response{200, ""}; });
+    for (const auto& network : {TorrentNetwork{.proxy_host = "127.0.0.1", .proxy_port = unused}, TorrentNetwork{.network_interface = "missing0"}})
+    {
+        LibTorrentEngine engine(bus, {}, network);
+        engine.start(transfer("get", target.path));
+        engine.connect_peer("get", "127.0.0.1", seeder.listen_port());
+        EXPECT_FALSE(poll_until(engine, [&] { seeder.poll(); return engine.stats("get")->downloaded_bytes > 0; }, std::chrono::seconds(4)))
+            << network.network_interface;
+        auto link = transfer("link", target.path);
+        link.source = server.url("/shared.torrent");
+        engine.start(link);
+        EXPECT_EQ(wait_for_end(engine, "link"), TransferStatus::Failed);
+        EXPECT_EQ(direct, 0) << network.network_interface;
+
+        engine.configure_network({});  // Back to normal, without a restart
+        poll_until(engine, [&] {
+            engine.connect_peer("get", "127.0.0.1", seeder.listen_port());
+            seeder.poll();
+            return engine.status("get") == TransferStatus::Completed;
+        });
+        EXPECT_EQ(engine.status("get"), TransferStatus::Completed) << network.network_interface;
+        engine.stop_seeding("get");
+        std::filesystem::remove(target.path / "shared.bin");
+    }
 }
 
 TEST(BitTorrentEngineTest, ExplainsUnusableTorrents)

@@ -32,7 +32,9 @@ and eD2k is download-only. See all [known limits](docs/status.md#known-limits).
 
 ### Administration
 - Users, RSS feeds, watched folders and server settings.
-- Backups, maintenance, system check, server monitor and transfer logs.
+- Notifications by Telegram, ntfy, email or webhook, a speed schedule, RSS filters,
+  storage limits per user, and a VPN or proxy for torrents.
+- Automatic backups, maintenance, system check, server monitor and transfer logs.
 - Downloads on a NAS, a network share (SMB or NFS) or another drive, with Docker.
 - HTTPS, Argon2id password hashing, sessions and CSRF protection.
 - [Import from TorrentFlux-NG](docs/installation.md#importing-from-torrentflux-ng).

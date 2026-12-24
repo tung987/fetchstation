@@ -32,8 +32,16 @@ public:
                 password_hash TEXT NOT NULL DEFAULT '',
                 role TEXT NOT NULL DEFAULT 'User',
                 email TEXT DEFAULT '',
-                must_change_password INTEGER NOT NULL DEFAULT 0
+                must_change_password INTEGER NOT NULL DEFAULT 0,
+                storage_limit_gb INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS storage_files (
+                path TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                bytes INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_storage_files_user ON storage_files(user_id);
 
             CREATE TABLE IF NOT EXISTS links (
                 id TEXT PRIMARY KEY,
@@ -268,16 +276,23 @@ public:
                          "ALTER TABLE users ADD COLUMN email TEXT DEFAULT ''",
                          nullptr, nullptr, nullptr);
 
-        bool has_must_change_password = false;
+        bool has_must_change_password = false, has_storage_limit = false;
         columns = nullptr;
         if (sqlite3_prepare_v2(database.handle(), "PRAGMA table_info(users)", -1, &columns, nullptr) == SQLITE_OK)
             while (sqlite3_step(columns) == SQLITE_ROW)
-                if (std::string(reinterpret_cast<const char*>(sqlite3_column_text(columns, 1))) == "must_change_password")
-                    has_must_change_password = true;
+            {
+                const std::string name = reinterpret_cast<const char*>(sqlite3_column_text(columns, 1));
+                if (name == "must_change_password") has_must_change_password = true;
+                if (name == "storage_limit_gb") has_storage_limit = true;
+            }
         sqlite3_finalize(columns);
         if (!has_must_change_password)
             sqlite3_exec(database.handle(),
                          "ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0",
+                         nullptr, nullptr, nullptr);
+
+        if (!has_storage_limit)
+            sqlite3_exec(database.handle(), "ALTER TABLE users ADD COLUMN storage_limit_gb INTEGER NOT NULL DEFAULT 0",
                          nullptr, nullptr, nullptr);
 
         // Existing databases predate the created_at column on transfers.

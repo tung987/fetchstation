@@ -79,6 +79,7 @@ public:
             user_json["username"] = user.username;
             user_json["email"] = user.email;
             user_json["role"] = static_cast<int>(user.role);
+            user_json["storage_limit_gb"] = user.storage_limit_gb;
             response_body["users"].append(user_json);
         }
 
@@ -92,7 +93,7 @@ public:
         if (!body || !(*body)["username"].isString() || !(*body)["password"].isString()
             || !(*body)["role"].isString() || (*body)["username"].asString().empty()
             || (*body)["password"].asString().empty()
-            || !valid_role((*body)["role"].asString()))
+            || !valid_role((*body)["role"].asString()) || !valid_limit(*body))
         {
             callback(error_response("Invalid username, password or role", drogon::k400BadRequest));
             return;
@@ -110,6 +111,7 @@ public:
         user.password_hash = hasher_.hash((*body)["password"].asString());
         user.role = (*body)["role"].asString() == "Admin"
                         ? tf::domain::UserRole::Admin : tf::domain::UserRole::User;
+        user.storage_limit_gb = body->get("storage_limit_gb", 0).asInt();
         if (!user_repo_.create(user))
         {
             callback(error_response("Could not create user", drogon::k409Conflict));
@@ -128,9 +130,9 @@ public:
     {
         auto body = request->getJsonObject();
         if (!body || !(*body)["email"].isString() || !(*body)["role"].isString()
-            || !valid_role((*body)["role"].asString()))
+            || !valid_role((*body)["role"].asString()) || !valid_limit(*body))
         {
-            callback(error_response("Invalid email or role", drogon::k400BadRequest));
+            callback(error_response("Invalid email, role or storage limit", drogon::k400BadRequest));
             return;
         }
         if (!user_repo_.update(id, (*body)["email"].asString(), (*body)["role"].asString()))
@@ -138,6 +140,7 @@ public:
             callback(error_response("User not found", drogon::k404NotFound));
             return;
         }
+        if (body->isMember("storage_limit_gb")) user_repo_.set_storage_limit(id, (*body)["storage_limit_gb"].asInt());
         Json::Value result;
         result["status"] = "updated";
         log_action(request, "admin.user_updated", id);
@@ -358,6 +361,13 @@ private:
     tf::application::UserRepository& user_repo_;
     tf::application::UserSettingsRepository& settings_repo_;
     tf::application::PasswordHasher& hasher_;
+
+    static bool valid_limit(const Json::Value& body)
+    {
+        if (!body.isMember("storage_limit_gb")) return true;
+        const auto& limit = body["storage_limit_gb"];
+        return limit.isInt() && limit.asInt() >= 0 && limit.asInt() <= 1000000;
+    }
 
     static bool valid_role(const std::string& role) { return role == "User" || role == "Admin"; }
 

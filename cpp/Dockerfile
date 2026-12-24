@@ -6,12 +6,13 @@ LABEL org.opencontainers.image.title="FetchStation" \
       org.opencontainers.image.licenses="GPL-3.0-or-later"
 
 # Install runtime dependencies and create an unprivileged service account.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     libstdc++6 \
     curl \
     ca-certificates \
     ffmpeg \
     python3 \
+    tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system tfuser \
     && useradd --system --gid tfuser --home-dir /var/lib/fetchstation --shell /usr/sbin/nologin tfuser \

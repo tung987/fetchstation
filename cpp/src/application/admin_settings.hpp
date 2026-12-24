@@ -1,12 +1,17 @@
 #pragma once
 #include "admin_settings_repository.hpp"
+#include "speed_schedule.hpp"
 #include "transfer_settings_repository.hpp"
 #include "../infrastructure/config.hpp"
 #include <json/json.h>
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <functional>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 
 namespace tf::application
 {
@@ -17,8 +22,8 @@ public:
                            const tf::infrastructure::AppConfig& config)
         : repository_(repository), config_(config) {}
 
-    static constexpr std::array<const char*, 9> categories{
-        "server", "transfer", "control", "webapp", "index", "directory", "stats", "activity", "search"};
+    static constexpr std::array<const char*, 14> categories{
+        "server", "transfer", "control", "schedule", "rss", "notify", "network", "backup", "webapp", "index", "directory", "stats", "activity", "search"};
 
     static Json::Value defaults(const std::string& category,
                                 const tf::infrastructure::AppConfig& config)
@@ -50,6 +55,43 @@ public:
             value["queue_enabled"] = true;
             value["completion_action"] = "none";
             value["seed_on_complete"] = true;
+        }
+        else if (category == "schedule")
+        {
+            value["schedule_enabled"] = false;
+            value["schedule_days"] = Json::arrayValue;
+            for (const auto* day : SpeedSchedule::kDays) value["schedule_days"].append(day);
+            value["schedule_from"] = "08:00";
+            value["schedule_to"] = "23:00";
+            value["schedule_download_rate"] = 1024 * 1024;
+            value["schedule_upload_rate"] = 256 * 1024;
+        }
+        else if (category == "rss")
+        {
+            value["rss_include"] = Json::arrayValue;
+            value["rss_exclude"] = Json::arrayValue;
+        }
+        else if (category == "notify")
+        {
+            value["notify_completed"] = true;
+            value["notify_failed"] = true;
+            value["notify_waiting"] = true;
+            for (const auto* key : {"telegram_token", "telegram_chat", "ntfy_url", "ntfy_token", "webhook_url",
+                                    "smtp_url", "smtp_user", "smtp_password", "email_from", "email_to"})
+                value[key] = "";
+        }
+        else if (category == "network")
+        {
+            value["torrent_interface"] = "";
+            value["torrent_proxy"] = "";
+            value["torrent_proxy_user"] = "";
+            value["torrent_proxy_password"] = "";
+        }
+        else if (category == "backup")
+        {
+            value["backup_enabled"] = true;
+            value["backup_interval_hours"] = 24;
+            value["backup_keep"] = 7;
         }
         else if (category == "webapp")
         {
@@ -116,6 +158,8 @@ public:
                 return false;
         if (changes.isMember("completion_action") && !valid_completion_activity(changes["completion_action"].asString()))
             return false;
+        for (const auto& key : changes.getMemberNames())
+            if (!valid_value(key, changes[key])) return false;
         Json::StreamWriterBuilder writer;
         writer["indentation"] = "";
         for (const auto& key : changes.getMemberNames())
@@ -130,10 +174,50 @@ public:
         notify();
     }
 
+    // Values that are not shown again once saved.
+    static bool is_secret(const std::string& key)
+    {
+        return key == "telegram_token" || key == "ntfy_token" || key == "smtp_password" || key == "torrent_proxy_password";
+    }
+
+    // Host and port of "host:port", or an empty host if it is not one.
+    static std::pair<std::string, int> parse_address(const std::string& text)
+    {
+        const auto colon = text.rfind(':');
+        if (colon == std::string::npos || colon == 0 || text.size() - colon > 6 || text.size() - colon < 2) return {};
+        int port = 0;
+        for (const char c : text.substr(colon + 1))
+        {
+            if (c < '0' || c > '9') return {};
+            port = port * 10 + c - '0';
+        }
+        const auto host = text.substr(0, colon);
+        const bool plain = std::all_of(host.begin(), host.end(), [](unsigned char c) { return std::isalnum(c) || c == '.' || c == '-' || c == '_'; });
+        if (!plain || port < 1 || port > 65535) return {};
+        return {host, port};
+    }
+
     // Called after any change, so that running services can apply it.
     void on_change(std::function<void()> handler) { changed_ = std::move(handler); }
 
 private:
+    static bool valid_value(const std::string& key, const Json::Value& value)
+    {
+        if (key == "schedule_from" || key == "schedule_to") return SpeedSchedule::parse_time(value.asString()).has_value();
+        if (key == "backup_interval_hours" || key == "backup_keep") return value.asInt() >= 1;
+        if (!value.isString() || value.asString().empty()) return true;
+        const auto text = value.asString();
+        const auto only = [&](const char* others) {
+            return std::all_of(text.begin(), text.end(), [&](unsigned char c) { return c < 128 && (std::isalnum(c) || std::string_view(others).find(static_cast<char>(c)) != std::string_view::npos); });
+        };
+        if (key == "ntfy_url" || key == "webhook_url") return text.starts_with("http://") || text.starts_with("https://");
+        if (key == "smtp_url") return text.starts_with("smtp://") || text.starts_with("smtps://");
+        if (key == "telegram_token") return only(":_-");
+        if (key == "ntfy_token") return only("_-.");
+        if (key == "torrent_interface") return only("._-");
+        if (key == "torrent_proxy") return !parse_address(text).first.empty();
+        return true;
+    }
     static bool valid_type(const Json::Value& expected, const Json::Value& actual)
     {
         if (expected.isBool()) return actual.isBool();

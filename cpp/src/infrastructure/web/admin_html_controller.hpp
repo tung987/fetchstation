@@ -28,6 +28,8 @@ public:
     {
     }
 
+    void configure_storage(SharedControllerBase::StorageUsed used) { storage_used_ = std::move(used); }
+
     void admin_page(
         const drogon::HttpRequestPtr& request,
         std::function<void(const drogon::HttpResponsePtr&)>&& callback)
@@ -46,6 +48,8 @@ public:
             entry["username"] = user.username;
             entry["email"] = user.email;
             entry["role"] = user.role == tf::domain::UserRole::Admin ? "Admin" : "User";
+            entry["storage_limit_gb"] = user.storage_limit_gb;
+            entry["storage"] = SharedControllerBase::storage_text(user, storage_used_);
             users.append(entry);
         }
 
@@ -98,6 +102,7 @@ private:
     tf::infrastructure::RssDownloader* rss_downloader_;
     tf::infrastructure::WatchDirectoryManager* watch_dir_manager_;
     ProtocolList protocols_;
+    SharedControllerBase::StorageUsed storage_used_;
 };
 
 } // namespace tf::infrastructure::web

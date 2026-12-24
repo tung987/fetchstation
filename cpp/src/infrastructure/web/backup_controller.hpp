@@ -44,6 +44,7 @@ public:
             Json::Value item;
             item["filename"] = entry.filename;
             item["timestamp"] = entry.filename.substr(7, 15);
+            item["automatic"] = tf::infrastructure::persistence::SqliteBackup::is_automatic(entry.filename);
             item["size"] = Json::UInt64(entry.size);
             result["backups"].append(item);
         }

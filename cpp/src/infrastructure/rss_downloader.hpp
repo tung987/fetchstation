@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../application/rss_downloader.hpp"
+#include "../application/rss_filter.hpp"
 #include "http_client.hpp"
 #include "persistence/sqlite_rss_repository.hpp"
 #include "rss_feed_parser.hpp"
@@ -27,6 +28,13 @@ public:
         : repository_(repository), ingest_(std::move(ingest)) {}
 
     void set_auto_download(bool enabled) { auto_download_ = enabled; }
+
+    // Applies to items that appear from now on.
+    void set_filter(tf::application::RssFilter filter)
+    {
+        std::lock_guard lock(filter_mutex_);
+        filter_ = std::move(filter);
+    }
 
     // Make running and future scans give up promptly.
     void stop() { stop_ = true; }
@@ -79,6 +87,10 @@ private:
                 const bool known = repository_.contains(feed.url, item.link);
                 repository_.upsert(item);
                 if (known || first_read || !auto_download_ || !ingest_) continue;
+                {
+                    std::lock_guard filter_lock(filter_mutex_);
+                    if (!filter_.wants(item.title, feed.url)) continue;
+                }
                 const auto& source = item.enclosure_url.empty() ? item.link : item.enclosure_url;
                 if (tf::application::is_remote_source(source)) ingest_(source);
             }
@@ -96,7 +108,8 @@ private:
     Ingest ingest_;
     std::atomic<bool> auto_download_{false};
     std::atomic<bool> stop_{false};
-    std::mutex scan_mutex_;
+    std::mutex scan_mutex_, filter_mutex_;
+    tf::application::RssFilter filter_;
 };
 
 } // namespace tf::infrastructure

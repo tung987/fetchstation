@@ -19,6 +19,7 @@ struct User
     std::string email;
     UserRole role{UserRole::User};
     bool must_change_password{false};  // Set for the initial account; nothing else is allowed before
+    int storage_limit_gb{0};           // Zero is unlimited
 };
 
 } // namespace tf::domain

@@ -303,6 +303,55 @@ These feeds offer free software:
 - `https://distrowatch.com/news/torrents.xml`
 - `https://archlinux.org/feeds/releases/`
 
+**Settings > RSS filters** chooses which new items are downloaded. Each line is a rule:
+
+| Rule | Matches titles |
+| --- | --- |
+| `ubuntu 24.04` | with both words, in any order, in upper or lower case |
+| `ubuntu -beta` | with `ubuntu` but without `beta` |
+| `feed:example.org iso` | with `iso`, in feeds with `example.org` in their address |
+
+### Speed schedule
+
+**Settings > Speed schedule** limits all transfers together during chosen hours. Running
+transfers get equal parts, and a lower limit of a transfer still applies. The hours are
+those of the server: set `TZ`, such as `TZ=Europe/Berlin`, in `cpp/.env` for Docker.
+**Settings > About** shows the server's clock.
+
+### Notifications
+
+Fill in one or more services under **Settings > Notifications**, save, and use **Send a
+test message**. Messages contain the names of downloads of all users. Everybody who
+knows a topic on a public ntfy server can read it, so choose one that is hard to guess.
+Passwords and tokens are stored in the database, and so also in its backups.
+
+### Automatic backups
+
+The database is saved every 24 hours, and the last 7 automatic backups are kept. Change
+this under **Settings > Automatic backups**. The backups are on the same disk as the
+database: copy some to another place as well.
+
+### Storage limits
+
+Set a limit for a user under **Administration > Users > Edit**. Finished downloads count
+as long as their files exist, also after they are removed from the list. A file that was
+moved or renamed no longer counts, and neither do files that were uploaded or extracted.
+Downloads above the limit wait and continue by themselves when there is room.
+
+### Torrents through a VPN or proxy
+
+**Settings > Torrent connection** sends torrents, their trackers and web links to
+`.torrent` files through one connection:
+
+- **Network interface**, such as `tun0`: it must exist where the server runs. In Docker
+  that is inside the container, for example by sharing the network of a VPN container.
+  The names of trackers are still looked up by the system's normal DNS.
+- **SOCKS5 proxy**, such as `proxy.example.com:1080`: names are looked up by the proxy.
+  Others cannot connect to you, so sharing is slower.
+
+If the connection is missing, torrents wait instead of using another. Downloads from web
+servers, Usenet and torrent search are not affected by this setting.
+
 ### Protocol notes
 
 - **BitTorrent** listens on port 6881 (TCP and UDP).

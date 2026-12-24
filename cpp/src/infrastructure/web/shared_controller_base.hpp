@@ -165,6 +165,18 @@ public:
         return display_name(transfer.source);
     }
 
+    // How much a user stores, such as "1.5 GB of 50 GB".
+    using StorageUsed = std::function<std::int64_t(const std::string& user_id)>;
+    static std::string storage_text(const tf::domain::User& user, const StorageUsed& used)
+    {
+        if (!used) return {};
+        char text[64];
+        const double gigabytes = static_cast<double>(used(user.id)) / (1024.0 * 1024 * 1024);
+        if (user.storage_limit_gb > 0) std::snprintf(text, sizeof text, "%.1f GB of %d GB", gigabytes, user.storage_limit_gb);
+        else std::snprintf(text, sizeof text, "%.1f GB", gigabytes);
+        return text;
+    }
+
     // Derive a human-friendly display name from a source URL/magnet/path
     static std::string display_name(const std::string& source)
     {

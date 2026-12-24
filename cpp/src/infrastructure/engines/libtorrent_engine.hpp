@@ -20,12 +20,23 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace tf::infrastructure::engines
 {
+
+// The connection that torrents use instead of the normal one.
+struct TorrentNetwork
+{
+    std::string network_interface;  // Name or IPv4 address, such as that of a VPN
+    std::string proxy_host;         // SOCKS5
+    int proxy_port{0};
+    std::string proxy_user, proxy_password;
+    bool operator==(const TorrentNetwork&) const = default;
+};
 
 // Sources are magnet links, local .torrent files, or http(s) links to one.
 //
@@ -35,20 +46,38 @@ class LibTorrentEngine final : public tf::application::BitTorrentEngine
 {
 public:
     explicit LibTorrentEngine(tf::application::EventBus& event_bus,
-                              std::filesystem::path state_directory = {})
-        : event_bus_(event_bus), state_directory_(std::move(state_directory))
+                              std::filesystem::path state_directory = {}, TorrentNetwork network = {})
+        : event_bus_(event_bus), state_directory_(std::move(state_directory)), network_(std::move(network))
     {
         libtorrent::settings_pack settings;
         settings.set_int(libtorrent::settings_pack::alert_mask,
                          libtorrent::alert_category::status | libtorrent::alert_category::storage |
                          libtorrent::alert_category::error);
         settings.set_int(libtorrent::settings_pack::connections_limit, 500);
+        apply_network(settings, network_);  // From the start, so that nothing leaves another way
         session_ = std::make_unique<libtorrent::session>(std::move(settings));
         if (!state_directory_.empty())
         {
             std::error_code ignored;
             std::filesystem::create_directories(state_directory_, ignored);
         }
+    }
+
+    // May be called at any time and from any thread. Existing connections are
+    // closed, because they use the old way.
+    void configure_network(const TorrentNetwork& network)
+    {
+        std::lock_guard lock(network_mutex_);
+        if (network == network_) return;
+        network_ = network;
+        libtorrent::settings_pack settings;
+        apply_network(settings, network);
+        session_->pause();
+        session_->apply_settings(std::move(settings));
+        // Peers that failed the old way would only be tried again after minutes.
+        // Resuming asks the trackers for them again.
+        for (auto& torrent : session_->get_torrents()) torrent.clear_peers();
+        session_->resume();
     }
 
     ~LibTorrentEngine() override
@@ -319,6 +348,28 @@ private:
     using Status = tf::domain::TransferStatus;
     using Event = tf::domain::TransferEventType;
 
+    static void apply_network(libtorrent::settings_pack& settings, const TorrentNetwork& network)
+    {
+        using pack = libtorrent::settings_pack;
+        const auto& interface = network.network_interface;
+        settings.set_str(pack::listen_interfaces, interface.empty() ? "0.0.0.0:6881,[::]:6881" : interface + ":6881");
+        settings.set_str(pack::outgoing_interfaces, interface);
+
+        const bool proxy = !network.proxy_host.empty();
+        settings.set_int(pack::proxy_type, !proxy ? pack::none : network.proxy_user.empty() ? pack::socks5 : pack::socks5_pw);
+        settings.set_str(pack::proxy_hostname, network.proxy_host);
+        settings.set_int(pack::proxy_port, network.proxy_port);
+        settings.set_str(pack::proxy_username, network.proxy_user);
+        settings.set_str(pack::proxy_password, network.proxy_password);
+        settings.set_bool(pack::proxy_hostnames, true);
+        settings.set_bool(pack::proxy_peer_connections, true);
+        settings.set_bool(pack::proxy_tracker_connections, true);
+        // These would go around the proxy.
+        for (const auto option : {pack::enable_upnp, pack::enable_natpmp, pack::enable_lsd,
+                                  pack::enable_incoming_tcp, pack::enable_incoming_utp})
+            settings.set_bool(option, !proxy);
+    }
+
     // A .torrent being downloaded from a web link
     struct Fetch
     {
@@ -466,11 +517,18 @@ private:
     {
         torrent.stats.state = "fetching torrent file";
         torrent.fetch = std::make_unique<Fetch>();
-        torrent.fetch->thread = std::thread([fetch = torrent.fetch.get(), url = torrent.transfer.source] {
+        HttpRequest request;
+        request.url = torrent.transfer.source;
+        {
+            std::lock_guard lock(network_mutex_);
+            request.network_interface = network_.network_interface;
+            if (!network_.proxy_host.empty()) request.socks_proxy = network_.proxy_host + ":" + std::to_string(network_.proxy_port);
+            request.socks_user = network_.proxy_user;
+            request.socks_password = network_.proxy_password;
+        }
+        torrent.fetch->thread = std::thread([fetch = torrent.fetch.get(), request = std::move(request)] {
             try
             {
-                HttpRequest request;
-                request.url = url;
                 fetch->content = HttpClient::fetch(request, fetch->stop);
             }
             catch (const std::exception& error) { fetch->error = error.what(); }
@@ -568,6 +626,8 @@ private:
     std::map<std::string, tf::domain::TransferLimits> limits_;
     int saves_pending_{0};
     std::chrono::steady_clock::time_point last_save_{std::chrono::steady_clock::now()};
+    std::mutex network_mutex_;
+    TorrentNetwork network_;
     std::unique_ptr<libtorrent::session> session_;
 };
 

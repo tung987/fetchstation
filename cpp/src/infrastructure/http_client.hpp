@@ -1,5 +1,6 @@
 #pragma once
 
+#include <arpa/inet.h>
 #include <curl/curl.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -32,6 +33,8 @@ struct HttpRequest
     std::vector<std::string> cookies;  // Netscape cookie-file lines, so curl scopes them by domain
     std::string user_agent{"FetchStation/" FS_VERSION};
     std::string post_body;
+    std::string network_interface;  // Name or IP address to use for this request only
+    std::string socks_proxy, socks_user, socks_password;  // host:port of a SOCKS5 proxy, which also resolves names
 };
 
 // Shared between a download and the thread that observes or stops it.
@@ -242,6 +245,22 @@ private:
                 curl_easy_setopt(easy, CURLOPT_POSTFIELDS, request.post_body.c_str());
             }
             curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers);
+            if (!request.network_interface.empty())
+            {
+                in_addr address{};
+                const bool is_address = ::inet_pton(AF_INET, request.network_interface.c_str(), &address) == 1;
+                curl_easy_setopt(easy, CURLOPT_INTERFACE, ((is_address ? "host!" : "if!") + request.network_interface).c_str());
+            }
+            if (!request.socks_proxy.empty())
+            {
+                curl_easy_setopt(easy, CURLOPT_PROXY, ("socks5h://" + request.socks_proxy).c_str());
+                curl_easy_setopt(easy, CURLOPT_NOPROXY, "");
+                if (!request.socks_user.empty())
+                {
+                    curl_easy_setopt(easy, CURLOPT_PROXYUSERNAME, request.socks_user.c_str());
+                    curl_easy_setopt(easy, CURLOPT_PROXYPASSWORD, request.socks_password.c_str());
+                }
+            }
         }
         ~Handle()
         {
