@@ -22,8 +22,8 @@ public:
                            const tf::infrastructure::AppConfig& config)
         : repository_(repository), config_(config) {}
 
-    static constexpr std::array<const char*, 14> categories{
-        "server", "transfer", "control", "schedule", "rss", "notify", "network", "backup", "webapp", "index", "directory", "stats", "activity", "search"};
+    static constexpr std::array<const char*, 16> categories{
+        "server", "transfer", "control", "schedule", "rss", "notify", "network", "usenet", "ed2k", "backup", "webapp", "index", "directory", "stats", "activity", "search"};
 
     static Json::Value defaults(const std::string& category,
                                 const tf::infrastructure::AppConfig& config)
@@ -76,9 +76,29 @@ public:
             value["notify_completed"] = true;
             value["notify_failed"] = true;
             value["notify_waiting"] = true;
-            for (const auto* key : {"telegram_token", "telegram_chat", "ntfy_url", "ntfy_token", "webhook_url",
+            for (const auto* key : {"telegram_token", "telegram_chat", "ntfy_url", "ntfy_token", "webhook_url", "discord_url",
+                                    "whatsapp_token", "whatsapp_phone_id", "whatsapp_to", "whatsapp_template",
                                     "smtp_url", "smtp_user", "smtp_password", "email_from", "email_to"})
                 value[key] = "";
+            value["whatsapp_language"] = "en";
+        }
+        else if (category == "usenet")
+        {
+            value["usenet_host"] = "";
+            value["usenet_port"] = 563;
+            value["usenet_tls"] = true;
+            value["usenet_user"] = "";
+            value["usenet_password"] = "";
+            value["usenet_connections"] = 8;
+            value["usenet_unpack"] = true;
+        }
+        else if (category == "ed2k")
+        {
+            value["ed2k_kad"] = true;
+            value["ed2k_nodes_url"] = "http://upd.emule-security.org/nodes.dat";
+            value["ed2k_share"] = false;  // Others see this server's address and what it shares
+            value["ed2k_upload_slots"] = 3;
+            value["ed2k_upload_rate"] = 100 * 1024;
         }
         else if (category == "network")
         {
@@ -177,7 +197,8 @@ public:
     // Values that are not shown again once saved.
     static bool is_secret(const std::string& key)
     {
-        return key == "telegram_token" || key == "ntfy_token" || key == "smtp_password" || key == "torrent_proxy_password";
+        return key == "telegram_token" || key == "ntfy_token" || key == "smtp_password" || key == "whatsapp_token" ||
+               key == "discord_url" || key == "usenet_password" || key == "torrent_proxy_password";
     }
 
     // Host and port of "host:port", or an empty host if it is not one.
@@ -205,14 +226,22 @@ private:
     {
         if (key == "schedule_from" || key == "schedule_to") return SpeedSchedule::parse_time(value.asString()).has_value();
         if (key == "backup_interval_hours" || key == "backup_keep") return value.asInt() >= 1;
+        if (key == "usenet_port") return value.asInt() >= 1 && value.asInt() <= 65535;
+        if (key == "usenet_connections") return value.asInt() >= 1 && value.asInt() <= 50;
+        if (key == "ed2k_upload_slots") return value.asInt() >= 1 && value.asInt() <= 20;
         if (!value.isString() || value.asString().empty()) return true;
         const auto text = value.asString();
         const auto only = [&](const char* others) {
             return std::all_of(text.begin(), text.end(), [&](unsigned char c) { return c < 128 && (std::isalnum(c) || std::string_view(others).find(static_cast<char>(c)) != std::string_view::npos); });
         };
-        if (key == "ntfy_url" || key == "webhook_url") return text.starts_with("http://") || text.starts_with("https://");
+        if (key == "ntfy_url" || key == "webhook_url" || key == "ed2k_nodes_url") return text.starts_with("http://") || text.starts_with("https://");
         if (key == "smtp_url") return text.starts_with("smtp://") || text.starts_with("smtps://");
         if (key == "telegram_token") return only(":_-");
+        if (key == "discord_url") return text.starts_with("https://") && only(":/._-?=&");
+        if (key == "whatsapp_phone_id" || key == "whatsapp_to") return text.find_first_not_of("0123456789") == std::string::npos;
+        if (key == "whatsapp_template" || key == "whatsapp_language" || key == "whatsapp_token") return only("_-.");
+        if (key == "usenet_host") return only(".-");
+        if (key == "usenet_user" || key == "usenet_password") return text.find_first_of("\r\n") == std::string::npos;
         if (key == "ntfy_token") return only("_-.");
         if (key == "torrent_interface") return only("._-");
         if (key == "torrent_proxy") return !parse_address(text).first.empty();

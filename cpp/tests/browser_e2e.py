@@ -404,7 +404,7 @@ def run_tests():
         log("Admin protocols endpoint", r["status"] == 200 and "protocols" in r.get("body", {}))
         if "protocols" in r.get("body", {}):
             protocols = r["body"]["protocols"]
-            log("5 protocols listed", len(protocols) == 5, f"{len(protocols)} protocols")
+            log("6 protocols listed", len(protocols) == 6, f"{len(protocols)} protocols")
             names = [p["name"] for p in protocols]
             log("Has BitTorrent", "BitTorrent" in names)
             log("Has HTTP/HTTPS", "HTTP/HTTPS" in names)
@@ -431,6 +431,15 @@ def run_tests():
 
         r = api_call(page, "GET", "/api/admin/settings/server")
         log("Admin settings endpoint", r["status"] == 200 and isinstance(r.get("body"), dict))
+
+        for section, fields in {"notify": ["whatsapp_token", "whatsapp_template", "discord_url"],
+                                "usenet": ["usenet_host", "usenet_password", "usenet_unpack"],
+                                "ed2k": ["ed2k_kad", "ed2k_share"]}.items():
+            page.goto(f"{BASE}/admin/settings#{section}")
+            page.wait_for_load_state("networkidle")
+            names = page.evaluate("document.body.innerHTML")
+            log(f"Settings show {section}", all(field in names for field in fields))
+            screenshot(page, f"settings-{section}")
 
         # ================================================================
         # SECTION 10: STATIC ASSETS

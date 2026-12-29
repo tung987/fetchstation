@@ -20,7 +20,8 @@
 namespace tf::infrastructure
 {
 
-// Tells people about events through Telegram, ntfy, a webhook and email.
+// Tells people about events through Telegram, WhatsApp, Discord, ntfy, a webhook
+// and email.
 // Messages are sent by a thread of its own, so that a slow or unreachable
 // service never holds up the transfers.
 class Notifier
@@ -31,6 +32,10 @@ public:
         std::string telegram_token, telegram_chat;
         std::string ntfy_url, ntfy_token;  // The address includes the topic
         std::string webhook_url;
+        std::string discord_url;  // Of a webhook of a Discord channel
+        // WhatsApp Cloud API. Without a template, WhatsApp only delivers within 24
+        // hours after the recipient last wrote to the sending number.
+        std::string whatsapp_token, whatsapp_phone_id, whatsapp_to, whatsapp_template, whatsapp_language;
         std::string smtp_url, smtp_user, smtp_password, email_from, email_to;
     };
     struct Message
@@ -40,8 +45,9 @@ public:
     // The name of each service that is set up, with its error or an empty text.
     using Results = std::vector<std::pair<std::string, std::string>>;
 
-    explicit Notifier(std::string telegram_api = "https://api.telegram.org")
-        : telegram_api_(std::move(telegram_api)), thread_([this] { run(); }) {}
+    explicit Notifier(std::string telegram_api = "https://api.telegram.org",
+                      std::string whatsapp_api = "https://graph.facebook.com/v23.0")
+        : telegram_api_(std::move(telegram_api)), whatsapp_api_(std::move(whatsapp_api)), thread_([this] { run(); }) {}
 
     ~Notifier()
     {
@@ -114,6 +120,18 @@ private:
                 body["text"] = message.title + "\n" + message.text;
                 post(telegram_api_ + "/bot" + settings.telegram_token + "/sendMessage", write(body), {"Content-Type: application/json"});
             });
+        if (!settings.whatsapp_token.empty() && !settings.whatsapp_phone_id.empty() && !settings.whatsapp_to.empty())
+            attempt("WhatsApp", [&] {
+                post(whatsapp_api_ + "/" + settings.whatsapp_phone_id + "/messages", write(whatsapp_body(settings, message)),
+                     {"Content-Type: application/json", "Authorization: Bearer " + settings.whatsapp_token});
+            });
+        if (!settings.discord_url.empty())
+            attempt("Discord", [&] {
+                Json::Value body;
+                body["content"] = shorten(message.title + "\n" + message.text, 2000);
+                body["allowed_mentions"]["parse"] = Json::arrayValue;  // A file named "@everyone" must not call everyone
+                post(settings.discord_url, write(body), {"Content-Type: application/json"});
+            });
         if (!settings.ntfy_url.empty())
             attempt("ntfy", [&] {
                 std::vector<std::string> headers{"Title: " + message.title};
@@ -132,6 +150,44 @@ private:
         if (!settings.smtp_url.empty() && !settings.email_to.empty())
             attempt("email", [&] { mail(settings, message); });
         return results;
+    }
+
+    static Json::Value whatsapp_body(const Settings& settings, const Message& message)
+    {
+        Json::Value body;
+        body["messaging_product"] = "whatsapp";
+        body["to"] = settings.whatsapp_to;
+        if (settings.whatsapp_template.empty())
+        {
+            body["type"] = "text";
+            body["text"]["body"] = shorten(message.title + "\n" + message.text, 4096);
+            return body;
+        }
+        body["type"] = "template";
+        auto& used = body["template"];
+        used["name"] = settings.whatsapp_template;
+        used["language"]["code"] = settings.whatsapp_language.empty() ? "en" : settings.whatsapp_language;
+        Json::Value values;
+        values["type"] = "body";
+        for (const auto& text : {message.title, message.text})
+        {
+            Json::Value value;
+            value["type"] = "text";
+            // Values of templates cannot be empty or have line breaks.
+            value["text"] = text.empty() ? "-" : shorten(one_line(text), 500);
+            values["parameters"].append(value);
+        }
+        used["components"].append(values);
+        return body;
+    }
+
+    // Cuts at a whole UTF-8 character. Limits count characters, so bytes are safe.
+    static std::string shorten(std::string text, std::size_t limit)
+    {
+        if (text.size() <= limit) return text;
+        auto end = limit - 3;
+        while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
+        return text.substr(0, end) + "...";
     }
 
     static std::string write(const Json::Value& value)
@@ -205,7 +261,7 @@ private:
         if (const auto code = curl_easy_perform(handle); code != CURLE_OK) throw std::runtime_error(curl_easy_strerror(code));
     }
 
-    const std::string telegram_api_;
+    const std::string telegram_api_, whatsapp_api_;
     std::mutex mutex_;
     std::condition_variable wake_;
     std::deque<Job> queue_;

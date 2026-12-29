@@ -118,6 +118,29 @@ TEST(RssDownloaderTest, DownloadsOnlyWhatTheFilterWants)
     EXPECT_EQ(repository.items(server.url("/feed")).size(), 3u);  // All are listed
 }
 
+TEST(RssFeedParserTest, RecognisesNzbFiles)
+{
+    const auto items = RssFeedParser::parse(R"(<rss><channel><item><title>A</title>
+        <enclosure url="https://x.org/get?id=1&amp;k=2" length="1234" type="application/x-nzb"/></item></channel></rss>)", "feed");
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_EQ(tf::application::classify_source(items[0].enclosure_url), tf::application::SourceType::Usenet) << items[0].enclosure_url;
+}
+
+TEST(WatchDirectoryTest, KeepsTheNameOfNzbFiles)
+{
+    TemporaryDirectory watched, uploads;
+    std::ofstream(watched.path / "My show.nzb") << "<nzb/>";
+    std::filesystem::last_write_time(watched.path / "My show.nzb", std::filesystem::file_time_type::clock::now() - std::chrono::minutes(1));
+    std::vector<std::string> added;
+    WatchDirectoryManager manager([&](const std::string& source) { added.push_back(source); return true; }, uploads.path);
+    manager.add_watch_directory(watched.path.string());
+    manager.scan_new_files();
+    ASSERT_EQ(added.size(), 1u);
+    EXPECT_EQ(read_file(added[0]), "<nzb/>");
+    EXPECT_EQ(tf::application::classify_source(added[0]), tf::application::SourceType::Usenet);
+    EXPECT_EQ(tf::application::nzb_title(added[0]), "My show");
+}
+
 TEST(WatchDirectoryTest, TakesEachTorrentOnce)
 {
     TemporaryDirectory watched, uploads;

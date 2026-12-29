@@ -69,7 +69,7 @@ public:
         for (const char* status : {"active", "queued", "paused", "completed", "failed"})
             counts[status] = 0;
         Json::Value engines;
-        for (const char* engine : {"BitTorrent", "HTTP/FTP", "YouTube", "eD2k"})
+        for (const char* engine : {"BitTorrent", "HTTP/FTP", "YouTube", "eD2k", "Usenet"})
             engines[engine] = 0;
         double download = 0, upload = 0;
         for (const auto& transfer : transfers_.list())
@@ -83,6 +83,7 @@ public:
                     const std::string& source = transfer.source;
                     const char* engine = source.starts_with("magnet:") || source.ends_with(".torrent")
                         ? "BitTorrent" : source.starts_with("ed2k:") ? "eD2k"
+                        : tf::application::classify_source(source) == tf::application::SourceType::Usenet ? "Usenet"
                         : source.find("youtube.com") != std::string::npos ||
                           source.find("youtu.be") != std::string::npos ? "YouTube" : "HTTP/FTP";
                     engines[engine] = engines[engine].asInt() + 1;

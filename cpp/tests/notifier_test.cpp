@@ -89,6 +89,51 @@ TEST(NotifierTest, WritesToEachWebService)
     EXPECT_EQ(hook["content"].asString(), telegram["text"].asString());
 }
 
+TEST(NotifierTest, WritesToWhatsAppAndDiscord)
+{
+    std::mutex mutex;
+    std::map<std::string, Request> requests;
+    HttpServer server([&](const Request& request) {
+        std::lock_guard lock(mutex);
+        requests[request.target] = request;
+        return Response{200, "{}"};
+    });
+    Notifier notifier("", server.url("/v23.0"));
+    Notifier::Settings settings{.discord_url = server.url("/api/webhooks/1/secret"), .whatsapp_token = "tk", .whatsapp_phone_id = "555", .whatsapp_to = "491701234567"};
+    notifier.configure(settings);
+    const Notifier::Results expected{{"WhatsApp", ""}, {"Discord", ""}};
+    EXPECT_EQ(send(notifier, {"completed", "Download finished", "@everyone.iso"}), expected);
+    Json::Value whatsapp, discord;
+    const auto& request = requests.at("/v23.0/555/messages");
+    EXPECT_EQ(request.header("Authorization"), "Bearer tk");
+    ASSERT_TRUE(Json::Reader().parse(request.body, whatsapp));
+    EXPECT_EQ(whatsapp["messaging_product"].asString(), "whatsapp");
+    EXPECT_EQ(whatsapp["to"].asString(), "491701234567");
+    EXPECT_EQ(whatsapp["text"]["body"].asString(), "Download finished\n@everyone.iso");
+    ASSERT_TRUE(Json::Reader().parse(requests.at("/api/webhooks/1/secret").body, discord));
+    EXPECT_EQ(discord["content"].asString(), "Download finished\n@everyone.iso");
+    EXPECT_TRUE(discord["allowed_mentions"]["parse"].isArray());
+    EXPECT_TRUE(discord["allowed_mentions"]["parse"].empty());
+
+    settings.whatsapp_template = "download_event";
+    settings.whatsapp_language = "de";
+    notifier.configure(settings);
+    std::string text = "a\nb";
+    for (int i = 0; i < 2000; ++i) text += "\xC3\xBC";
+    EXPECT_EQ(send(notifier, {"completed", "Download finished", text}), expected);
+    ASSERT_TRUE(Json::Reader().parse(requests.at("/v23.0/555/messages").body, whatsapp));
+    EXPECT_EQ(whatsapp["type"].asString(), "template");
+    EXPECT_EQ(whatsapp["template"]["name"].asString(), "download_event");
+    EXPECT_EQ(whatsapp["template"]["language"]["code"].asString(), "de");
+    const auto& values = whatsapp["template"]["components"][0]["parameters"];
+    ASSERT_EQ(values.size(), 2u);
+    EXPECT_EQ(values[0]["text"].asString(), "Download finished");
+    EXPECT_EQ(values[1]["text"].asString().substr(0, 5), "a b\xC3\xBC");
+    ASSERT_TRUE(Json::Reader().parse(requests.at("/api/webhooks/1/secret").body, discord));
+    EXPECT_LE(discord["content"].asString().size(), 2000u);
+    EXPECT_TRUE(discord["content"].asString().ends_with("\xBC...")) << "cut between characters";
+}
+
 TEST(NotifierTest, OneBrokenServiceDoesNotStopTheOthers)
 {
     HttpServer server([](const Request& request) { return Response{request.target == "/hook" ? 200 : 403, ""}; });

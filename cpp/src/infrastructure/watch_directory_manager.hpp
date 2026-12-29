@@ -15,7 +15,7 @@
 namespace tf::infrastructure
 {
 
-// Adds .torrent files that appear in the watched directories. Each file is
+// Adds .torrent and .nzb files that appear in the watched directories. Each file is
 // copied to the upload directory and the original renamed to "*.added", so it
 // is picked up exactly once, even across restarts.
 class WatchDirectoryManager final : public tf::application::WatchDirectoryManager
@@ -78,7 +78,7 @@ private:
         for (fs::directory_iterator it(directory, error), end; !error && it != end; it.increment(error))
         {
             std::error_code ignored;
-            if (it->path().extension() != ".torrent" || !it->is_regular_file(ignored)) continue;
+            if ((it->path().extension() != ".torrent" && it->path().extension() != ".nzb") || !it->is_regular_file(ignored)) continue;
             // It may still be being copied into place.
             const auto modified = it->last_write_time(ignored);
             if (ignored || fs::file_time_type::clock::now() - modified < std::chrono::seconds(3)) continue;
@@ -92,7 +92,8 @@ private:
         namespace fs = std::filesystem;
         std::error_code error;
         fs::create_directories(upload_directory_, error);
-        const auto copy = upload_directory_ / (random_name() + ".torrent");
+        const auto copy = upload_directory_ / (path.extension() == ".nzb" ? "nzb-" + random_text() + "-" + safe_filename(path.filename().string())
+                                                                          : "watch-" + random_text() + ".torrent");
         fs::copy_file(path, copy, error);
         const auto renamed = fs::path(path.string() + ".added");
         if (!error) fs::rename(path, renamed, error);
@@ -111,11 +112,11 @@ private:
         fs::rename(renamed, path, error);
     }
 
-    static std::string random_name()
+    static std::string random_text()
     {
         std::random_device device;
         constexpr char hex[] = "0123456789abcdef";
-        std::string result = "watch-";
+        std::string result;
         for (int i = 0; i < 16; ++i) result += hex[device() & 15];
         return result;
     }

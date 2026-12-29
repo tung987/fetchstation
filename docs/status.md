@@ -1,20 +1,21 @@
 # Project status
 
-Current version: 2.3.0, see the [changelog](../CHANGELOG.md). `project(... VERSION ...)`
+Current version: 2.4.0, see the [changelog](../CHANGELOG.md). `project(... VERSION ...)`
 in `cpp/CMakeLists.txt` sets it for the whole program.
 
-Last assessed on 2026-12-23. All 282 C++ tests and the 145 checks of
+Last assessed on 2026-12-29. All 325 C++ tests and the 147 checks of
 `browser_e2e.py` pass. `browser_engine_test.py` was last run for 2.0.0.
 The engines were also checked live: HTTP redirects, resume and crash recovery,
-BitTorrent between two servers, a short YouTube video, and eD2k against
-aMule 2.3.3.
+BitTorrent between two servers, a short YouTube video, and eD2k against aMule 2.3.3:
+downloading from it, sharing with it, and finding each other through Kad. Usenet,
+WhatsApp and Discord were only checked against local stand-ins.
 
 ## What works
 
 | Area | Features |
 |---|---|
-| Transfers | BitTorrent and magnet links, HTTP(S), FTP(S), SFTP, SCP, YouTube, eD2k; queue, limits, priorities, reordering, saved profiles, logs |
-| Sources | Torrent search, RSS feeds, watched folders, `.torrent` uploads, torrent creation |
+| Transfers | BitTorrent and magnet links, HTTP(S), FTP(S), SFTP, SCP, YouTube, eD2k with Kad, Usenet with repair and unpacking; queue, limits, priorities, reordering, saved profiles, logs |
+| Sources | Torrent search, RSS feeds, watched folders, `.torrent` and `.nzb` uploads, torrent creation |
 | Files | Browse, sort and filter, play video and music, download, stream, move, rename, extract, checksums, SFV check, NFO viewer |
 | Overview | Live dashboard, transfer history, bandwidth statistics, activity log, server monitor |
 | People | Users and administrators, messages, profiles, display preferences, cookies for sites |
@@ -30,10 +31,15 @@ aMule 2.3.3.
   the like. Nothing is converted, so AVI, WMV and many MKV files must be
   downloaded or opened in a program such as VLC. Administrators only: others
   reach their files through their transfers.
-- **eD2k** is a small native download-only client. It has no Kad and does not
-  share files. ADR-0001 planned a vendored aMule instead.
+- **eD2k** is a small native client. It uses Kad as a guest: it searches and
+  announces files, but stores nothing for others. It shares only files that were
+  downloaded while sharing was on, announces them in Kad and not to servers, and has
+  no search by name. It does not support encrypted ("obfuscated") connections.
 - **Migration** cannot recover links that the old database never stored.
-- **Usenet** is not supported.
+- **Usenet** uses one news server; there are no backup servers. It reads yEnc, not the
+  older UUencode. Archives that contain links or need an unknown password stay packed.
+- **WhatsApp** only delivers free text within 24 hours after the recipient last wrote.
+  Later messages need a template that Meta has approved.
 - **Login** slows down repeated wrong passwords per address: after 5 for one user
   name or 20 in all. Behind a reverse proxy all visitors share its address, so
   limit logins in the proxy as well. A new database starts with **admin / admin**, and
@@ -53,9 +59,9 @@ ctest --preset default
 
 | Tests | Count | What they do |
 |---|---|---|
-| Web integration (`WebIntegrationTest`) | 70 | HTTP requests against a running server |
-| Other C++ tests | 212 | Engines against local servers and peers, scheduler, storage, migration, templates |
-| `tests/browser_e2e.py` | 142 | Every page in a browser; the count grows with the number of transfers |
+| Web integration (`WebIntegrationTest`) | 72 | HTTP requests against a running server |
+| Other C++ tests | 253 | Engines against local servers and peers, scheduler, storage, migration, templates |
+| `tests/browser_e2e.py` | 147 | Every page in a browser; the count grows with the number of transfers |
 | `tests/browser_engine_test.py` | 57 | Real transfers through the browser; needs eD2k turned on |
 
 - The browser tests need Playwright and a running server with a fresh database.
@@ -63,6 +69,7 @@ ctest --preset default
 - The web integration tests share one port and some temporary folders, so do not
   run several at once without isolating them.
 - The SFTP and SCP tests need `python3` with `paramiko` and are skipped without it.
+- Four Usenet tests need `par2`, `unar` and `python3` and are skipped without them.
 - `TorrentTransfer` tests can time out on a very busy machine. Run them alone
   before looking for a fault.
 - `tests/ui_tour.py` takes screenshots of all pages for a look by eye, and
@@ -96,5 +103,5 @@ does not compile anything. See [Installation](installation.md).
 
 | Feature | Notes |
 |---|---|
-| eD2k Kad and uploads | The PHP version had them through aMule |
+| eD2k search by name | The PHP version had it through aMule |
 | News and changelog | The PHP version showed them in its administration |

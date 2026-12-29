@@ -63,7 +63,7 @@ curl -k -b cookies.txt -H "X-FS-CSRF: $token" -H 'Content-Type: application/json
 | GET | `/api/transfers/history` | None | JSON | Session | `history_controller::api` |
 | GET | `/api/transfers` | None | JSON | Session | `transfer_controller::list_transfers` |
 | POST | `/api/transfers` | `destination`, `source`, `profile_id` | JSON | Session | `transfer_controller::create_transfer` |
-| POST | `/api/transfers/upload` | Multipart form: files, `destination` | JSON | Session | `transfer_controller::upload_torrent` |
+| POST | `/api/transfers/upload` | Multipart form: a `.torrent` or `.nzb` file, `destination` | JSON | Session | `transfer_controller::upload_torrent` |
 | GET | `/api/transfers/{1}/metadata` | `{1} (path)` | Binary/file | Session | `transfer_controller::download_metadata` |
 | GET | `/api/transfers/stats` | None | JSON | Session | `transfer_controller::all_transfer_stats` |
 | GET | `/api/transfers/{1}/stats` | `{1} (path)` | JSON | Session | `transfer_controller::get_transfer_stats` |

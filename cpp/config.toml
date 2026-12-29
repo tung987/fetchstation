@@ -39,13 +39,13 @@ ed2k_enabled = true
 ed2k_port = 4662
 
 # eD2k servers used to find sources, as "host:port". Arrays must be on one line.
-# Without any, only links that name their own sources can be downloaded.
+# Kad, the network without servers, is set under Settings > eD2k in the browser.
 # These are run by third parties, who see this server's address and the files it
 # asks for. Current lists: http://upd.emule-security.org/server.met
 ed2k_servers = ["176.123.5.89:4725", "91.208.162.87:4232", "85.121.5.137:4232", "77.42.68.79:4232"]
 
 [watch_directories]
-# Directories checked every 10 seconds for new .torrent files. A file that was
+# Directories checked every 10 seconds for new .torrent and .nzb files. A file that was
 # taken is renamed to *.added. More can be added in the web administration.
 paths = []
 

@@ -176,7 +176,7 @@ struct TestFixture
         checksum_cache = std::make_unique<tf::infrastructure::persistence::SqliteFileChecksumRepository>(*database);
         checksum_service = std::make_unique<tf::application::FileChecksumService>(*checksum_cache);
         auto transfer_ctrl = std::make_shared<tf::infrastructure::web::TransferController>(
-            *transfer_service, "/var/lib/fetchstation/uploads", nullptr, activity_logger.get(),
+            *transfer_service, upload_directory.string(), nullptr, activity_logger.get(),
             transfer_logger.get(), maintenance.get(), checksum_service.get());
         std::filesystem::create_directories(download_directory);
         transfer_ctrl->configure(download_directory);
@@ -443,6 +443,48 @@ TEST_F(WebIntegrationTest, CompletedTransferAppearsInHistoryNotDashboard)
     EXPECT_EQ(json[0]["id"].asString(), id);
     EXPECT_EQ(json[0]["status"].asString(), "Completed");
     EXPECT_GT(json[0]["completed_at"].asInt64(), 0);
+}
+
+TEST_F(WebIntegrationTest, UploadsNzbFilesUnderTheirName)
+{
+    const auto upload = [&](const std::string& name) {
+        CURL* curl = curl_easy_init();
+        std::string body;
+        auto* form = curl_mime_init(curl);
+        auto* part = curl_mime_addpart(form);
+        curl_mime_name(part, "torrent");
+        curl_mime_filename(part, name.c_str());
+        curl_mime_data(part, "<nzb/>", CURL_ZERO_TERMINATED);
+        curl_slist* headers = curl_slist_append(nullptr, ("Cookie: fs_session=" + fixture_->session_cookie).c_str());
+        headers = curl_slist_append(headers, ("X-FS-CSRF: " + fixture_->csrf_token).c_str());
+        curl_easy_setopt(curl, CURLOPT_URL, "http://127.0.0.1:18080/api/transfers/upload");
+        curl_easy_setopt(curl, CURLOPT_MIMEPOST, form);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char* data, size_t size, size_t count, void* target) -> size_t {
+            static_cast<std::string*>(target)->append(data, size * count);
+            return size * count;
+        });
+        curl_easy_perform(curl);
+        curl_mime_free(form);
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+        Json::Value json;
+        Json::Reader().parse(body, json);
+        return json["id"].asString();
+    };
+    const auto id = upload("My show.NZB");
+    ASSERT_FALSE(id.empty());
+    const auto transfer = fixture_->transfer_manager->find_by_id(id);
+    ASSERT_TRUE(transfer);
+    EXPECT_EQ(tf::application::classify_source(transfer->source), tf::application::SourceType::Usenet) << transfer->source;
+    EXPECT_TRUE(std::filesystem::exists(transfer->source));
+    const auto page = http_get("/", fixture_->session_cookie);
+    EXPECT_NE(page.body.find("My show"), std::string::npos);
+    EXPECT_EQ(page.body.find("nzb-"), std::string::npos) << "only the name that people know";
+    const auto torrent = fixture_->transfer_manager->find_by_id(upload("x.torrent"));
+    ASSERT_TRUE(torrent);
+    EXPECT_EQ(tf::application::classify_source(torrent->source), tf::application::SourceType::BitTorrent);
 }
 
 TEST_F(WebIntegrationTest, HistoryExcludesActiveTransfers)

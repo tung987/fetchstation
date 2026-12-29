@@ -79,13 +79,24 @@ public:
         return result.substr(first, result.find_last_not_of(" \t\r\n") - first + 1);
     }
 
-private:
-    struct Element
+    // The value of an attribute in a tag such as <enclosure url="...">
+    static std::string attribute(std::string_view tag, std::string_view name)
     {
-        std::string_view tag, content;
-        std::size_t end{0};
-    };
+        for (std::size_t position = 0; (position = tag.find('=', position)) != std::string_view::npos; ++position)
+        {
+            auto end = position;
+            while (end > 0 && std::isspace(static_cast<unsigned char>(tag[end - 1]))) --end;
+            if (end <= name.size() || !matches(tag, end - name.size(), name) ||
+                !std::isspace(static_cast<unsigned char>(tag[end - name.size() - 1]))) continue;
+            const auto quote = tag.find_first_not_of(" \t\r\n", position + 1);
+            if (quote == std::string_view::npos || (tag[quote] != '"' && tag[quote] != '\'')) continue;
+            const auto close = tag.find(tag[quote], quote + 1);
+            if (close != std::string_view::npos) return decode(tag.substr(quote + 1, close - quote - 1));
+        }
+        return "";
+    }
 
+private:
     static bool matches(std::string_view xml, std::size_t position, std::string_view name)
     {
         if (xml.size() < position + name.size()) return false;
@@ -93,6 +104,12 @@ private:
             return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
         });
     }
+
+    struct Element
+    {
+        std::string_view tag, content;
+        std::size_t end{0};
+    };
 
     static bool find(std::string_view xml, std::string_view name, std::size_t position, Element& result)
     {
@@ -131,22 +148,6 @@ private:
         return find(xml, name, 0, element) ? decode(element.content) : "";
     }
 
-    static std::string attribute(std::string_view tag, std::string_view name)
-    {
-        for (std::size_t position = 0; (position = tag.find('=', position)) != std::string_view::npos; ++position)
-        {
-            auto end = position;
-            while (end > 0 && std::isspace(static_cast<unsigned char>(tag[end - 1]))) --end;
-            if (end <= name.size() || !matches(tag, end - name.size(), name) ||
-                !std::isspace(static_cast<unsigned char>(tag[end - name.size() - 1]))) continue;
-            const auto quote = tag.find_first_not_of(" \t\r\n", position + 1);
-            if (quote == std::string_view::npos || (tag[quote] != '"' && tag[quote] != '\'')) continue;
-            const auto close = tag.find(tag[quote], quote + 1);
-            if (close != std::string_view::npos) return decode(tag.substr(quote + 1, close - quote - 1));
-        }
-        return "";
-    }
-
     static void use_enclosure(tf::domain::RssFeedItem& item, std::string_view tag, std::string_view link)
     {
         item.enclosure_url = attribute(tag, link);
@@ -155,6 +156,8 @@ private:
             item.enclosure_size = std::stoll(size);
         if (attribute(tag, "type").find("bittorrent") != std::string::npos)
             item.enclosure_url = tf::application::as_torrent_source(item.enclosure_url);
+        else if (attribute(tag, "type").find("nzb") != std::string::npos)
+            item.enclosure_url = tf::application::as_nzb_source(item.enclosure_url);
     }
 
     static std::int64_t parse_date(const std::string& date)

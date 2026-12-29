@@ -251,7 +251,7 @@ the current working directory.
 
 | Option | Example default | Description |
 |---|---|---|
-| `paths` | `[]` | Directories checked every 10 seconds for new `.torrent` files. A file that was taken is renamed to `*.added`. |
+| `paths` | `[]` | Directories checked every 10 seconds for new `.torrent` and `.nzb` files. A file that was taken is renamed to `*.added`. |
 
 ### `[rss_feeds]`
 
@@ -325,6 +325,48 @@ test message**. Messages contain the names of downloads of all users. Everybody 
 knows a topic on a public ntfy server can read it, so choose one that is hard to guess.
 Passwords and tokens are stored in the database, and so also in its backups.
 
+**Discord**: open *Edit channel > Integrations > Webhooks*, create a webhook and copy its
+address.
+
+**WhatsApp** uses the official Cloud API of Meta, which needs some preparation:
+
+1. Create an app with WhatsApp at <https://developers.facebook.com>. Its *API Setup* page
+   shows the **phone number ID** and a test number that can send to a few numbers that you
+   confirm there.
+2. Create a system user in the business settings and a permanent **access token** for it
+   with the permission `whatsapp_business_messaging`. The token on the *API Setup* page
+   ends after a day.
+3. Enter your own number with country code and only digits under **Send WhatsApp to**.
+4. WhatsApp delivers free text only within 24 hours after you last wrote to the sending
+   number. For messages at any time, create a template of the category *Utility* with two
+   values, such as `{{1}}: {{2}}` with some words around them, wait for its approval, and
+   enter its name and language. Meta may charge for template messages.
+
+### Usenet
+
+You need an account with a Usenet provider. Enter its server, user name and password under
+**Settings > Usenet**, and use no more connections than your account allows. Then add an
+NZB file: upload it on the Transfers page, put it in a watched folder, or paste the link of
+an indexer. Feeds that offer NZB files work as RSS feeds.
+
+Each download becomes a folder named after the NZB file. Missing or damaged pieces are
+repaired if the post has enough PAR2 data, which is only downloaded when needed. Then RAR,
+7z and ZIP archives are unpacked and removed. If one cannot be unpacked, it is kept, and
+`Not unpacked.txt` in the folder says why. A password in the NZB file is used.
+
+Without Docker, install the two programs for this: `sudo apt install par2 unar`.
+
+### eD2k and Kad
+
+FetchStation finds sources through eD2k servers and Kad, which has no servers. The members
+of both see the address of this server and which files it looks for. Turn Kad off under
+**Settings > eD2k** if you do not want that.
+
+Sharing is off by default. When you turn it on, others can download the eD2k files that are
+started from then on, during the download and after it, as long as the file stays in its
+place unchanged. Only share what you may distribute. Port 4662 must be open from the
+internet; otherwise others cannot reach you and the files are not announced.
+
 ### Automatic backups
 
 The database is saved every 24 hours, and the last 7 automatic backups are kept. Change
@@ -364,8 +406,10 @@ servers, Usenet and torrent search are not affected by this setting.
   `known_hosts` beside the database. If the key changes later, downloads from
   there fail until the old key is removed from that file. SCP cannot continue a
   paused download and starts over.
-- **eD2k** is a download-only client that finds sources through servers and
-  links. It does not use the Kad network and does not share files.
+- **eD2k** finds sources through servers, Kad and the links themselves. There is no
+  search by name: add `ed2k://` links.
+- **Usenet** reads links that end in `.nzb` and the usual ones of indexers, such as
+  `/api?t=get&id=...`. The key in such a link is stored with the transfer.
 
 ## Importing from TorrentFlux-NG
 

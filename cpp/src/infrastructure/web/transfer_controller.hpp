@@ -5,6 +5,7 @@
 #include "shared_controller_base.hpp"
 #include "../persistence/sqlite_maintenance.hpp"
 #include "../../application/file_checksum_service.hpp"
+#include "../http_client.hpp"
 
 #include "../../application/activity_logger.hpp"
 #include "../../application/transfer_service.hpp"
@@ -232,7 +233,13 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
             const std::filesystem::path output(transfer->output_path);
             std::vector<std::pair<std::filesystem::path, std::string>> files;
             if (!output.empty()) {
-                files.emplace_back(output, output.filename().string());
+                if (std::filesystem::is_directory(std::filesystem::symlink_status(output)))
+                {
+                    for (const auto& entry : std::filesystem::recursive_directory_iterator(output))
+                        if (std::filesystem::is_regular_file(entry.symlink_status()))
+                            files.emplace_back(entry.path(), entry.path().lexically_relative(output).string());
+                }
+                else files.emplace_back(output, output.filename().string());
             } else if (std::filesystem::is_regular_file(destination)) {
                 files.emplace_back(destination, destination.filename().string());
             } else if (std::filesystem::is_directory(destination) && scheduler_) {
@@ -511,7 +518,7 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
         if (!source_allowed(user_id, source))
         {
             respond_error(callback, drogon::k400BadRequest,
-                "source must be a magnet, http, ftp or eD2k link, or a .torrent file in the download folder");
+                "source must be a magnet, http, ftp or eD2k link, or a .torrent or .nzb file in the download folder");
             return;
         }
         std::string destination = fields["destination"].asString();
@@ -820,7 +827,7 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
         callback(response);
     }
 
-    // Upload a .torrent file and create a transfer from it.
+    // Upload a .torrent or .nzb file and create a transfer from it.
     // Accepts multipart/form-data with field "torrent_file" (the .torrent file)
     // and optional field "destination" (download directory).
     void upload_torrent(
@@ -895,7 +902,10 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
         }
 
         // Generate a unique filename for the stored torrent
-        const std::string ext = ".torrent";
+        const std::string original = torrent_file->getFileName();
+        std::string extension = std::filesystem::path(original).extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const bool nzb = extension == ".nzb";
 
         std::random_device device;
         std::mt19937 generator(device());
@@ -906,7 +916,9 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
         {
             unique_name += charset[distribution(generator)];
         }
-        unique_name += ext;
+        // The name of an NZB file tells what it is, unlike that of a torrent, which has its own.
+        if (nzb) unique_name = "nzb-" + unique_name + "-" + tf::infrastructure::safe_filename(std::filesystem::path(original).stem().string()) + ".nzb";
+        else unique_name += ".torrent";
 
         // Ensure upload directory exists
         std::error_code directory_error;
@@ -989,7 +1001,7 @@ private:
     bool source_allowed(const std::string& user_id, const std::string& source)
     {
         if (tf::application::is_remote_source(source)) return true;
-        if (!source.ends_with(".torrent")) return false;
+        if (!source.ends_with(".torrent") && !source.ends_with(".nzb")) return false;
         for (const auto& transfer : transfer_service_.list_for_user(user_id))
             if (transfer.source == source) return true;
         if (download_root_.empty() || !source.starts_with('/')) return false;

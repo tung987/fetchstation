@@ -2,11 +2,16 @@
 
 #include "../../application/ed2k_engine.hpp"
 #include "ed2k_protocol.hpp"
+#include "ed2k_uploader.hpp"
+#include "kad.hpp"
 #include "worker_engine.hpp"
 
 #include <deque>
+#include <map>
 #include <random>
 #include <set>
+#include <sstream>
+#include <sys/stat.h>
 
 namespace tf::infrastructure::engines
 {
@@ -15,30 +20,72 @@ struct Ed2kOptions
 {
     std::uint16_t port{4662};          // Incoming connections; 0 picks a free port
     std::vector<std::string> servers;  // host:port
+    std::filesystem::path state_directory;  // Identity, Kad contacts and shared files; empty keeps nothing
+    bool private_network{false};       // Kad with private addresses, for tests
+};
+
+// Can be changed while running
+struct Ed2kSettings
+{
+    bool kad{false};
+    std::string nodes_url;
+    ed2k::UploadSettings upload;
+    bool operator==(const Ed2kSettings& other) const
+    {
+        return kad == other.kad && nodes_url == other.nodes_url && upload.enabled == other.upload.enabled &&
+               upload.slots == other.upload.slots && upload.rate == other.upload.rate;
+    }
 };
 
 // Downloads files from the eD2k network. Sources come from the link itself and
-// from eD2k servers. Data is accepted only in whole parts that match the hashes
+// from eD2k servers and Kad. Data is accepted only in whole parts that match the hashes
 // covered by the link, so a bad source cannot corrupt the result.
 //
-// Kad, the serverless search network, is not supported, and nothing is uploaded.
+// If sharing is on, others can download the files that were started meanwhile,
+// from their first complete part on. They find them through Kad.
 class Ed2kEngine final : public WorkerEngine<tf::application::Ed2kEngine>
 {
 public:
-    explicit Ed2kEngine(tf::application::EventBus& event_bus, Ed2kOptions options = {})
-        : WorkerEngine(event_bus), options_(std::move(options))
+    explicit Ed2kEngine(tf::application::EventBus& event_bus, Ed2kOptions options = {}, Ed2kSettings settings = {})
+        : WorkerEngine(event_bus), options_(std::move(options)),
+          uploader_([this](const ed2k::Hash& hash) { return find_shared(hash); },
+                    [this](const ed2k::Endpoint& client, std::atomic<bool>& stop) { return call(client, stop); })
     {
+        load_shared();
         std::random_device random;
         for (auto& byte : user_hash_) byte = static_cast<std::uint8_t>(random());
         user_hash_[5] = 14;  // How eMule-compatible clients mark their identity
         user_hash_[14] = 111;
+        load_identity();
+        configure(std::move(settings));
+        publisher_ = std::thread([this] { publish_shared(); });
     }
+
+    void configure(Ed2kSettings settings)
+    {
+        {
+            std::lock_guard lock(settings_mutex_);
+            if (!kad_ || settings.nodes_url != settings_.nodes_url)
+                kad_ = std::make_shared<kad::Client>(kad::Options{
+                    options_.state_directory.empty() ? std::filesystem::path() : options_.state_directory / "kad-nodes.dat",
+                    settings.nodes_url, options_.private_network});
+            settings_ = settings;
+        }
+        uploader_.configure(settings.upload);
+        // Others may call at any time, not only while we download.
+        if (settings.upload.enabled) start_listening();
+    }
+
+    std::uint64_t uploaded_bytes() const { return uploader_.uploaded(); }
+    std::uint16_t listen_port() const { return listen_port_; }
 
     ~Ed2kEngine() override
     {
         stop_all();
         stop_listening_ = true;
         if (listener_.joinable()) listener_.join();
+        if (publisher_.joinable()) publisher_.join();
+        callers_.join();
         if (listen_socket_ >= 0) ::close(listen_socket_);
     }
 
@@ -47,10 +94,11 @@ protected:
     {
         const auto link = ed2k::parse_link(job.transfer.source);
         if (!link) throw std::runtime_error("This is not a valid eD2k file link");
-        if (link->sources.empty() && options_.servers.empty())
-            throw std::runtime_error("No way to find this file: the link names no sources and no eD2k servers are configured");
+        const bool sharing = uploader_.enabled();
+        if (link->sources.empty() && options_.servers.empty() && !kad())
+            throw std::runtime_error("No way to find this file: the link names no sources, no eD2k servers are configured and Kad is off");
         start_listening();
-        Download download(job, *link);
+        Download download(job, *link, sharing);
         const Registration registration(*this, download);
         for (const auto& source : link->sources)
             if (const auto endpoint = ed2k::parse_endpoint(source)) download.add_source(*endpoint);
@@ -60,6 +108,7 @@ protected:
         try
         {
             if (!options_.servers.empty()) workers.emplace_back([&] { ask_servers(download); });
+            workers.emplace_back([&] { ask_kad(download); });
             for (int i = 0; i < kMaxPeers; ++i) workers.emplace_back([&] { serve_sources(download); });
             while (!download.complete())
             {
@@ -75,10 +124,11 @@ protected:
         job.peers = 0;
         if (failure) std::rethrow_exception(failure);
         finish(job, download.finish_file(), link->name);
+        if (sharing) share(*link, download.hashes(), job.output);
     }
 
 private:
-    static constexpr std::uint64_t kPartSize = 9728000;
+    static constexpr std::uint64_t kPartSize = ed2k::kPartSize;
     static constexpr std::uint64_t kBlockSize = 184320;
     static constexpr int kMaxPeers = 8;
     // Clients treat asking again sooner than this as abuse and ban for it.
@@ -108,8 +158,10 @@ private:
         std::atomic<bool> stop{false};
         std::atomic<int> connected{0}, transferring{0};
 
-        Download(Job& owner, const ed2k::Link& file)
-            : job(owner), link(file), path(partial_path(owner.transfer)), map_path(partial_path(owner.transfer, "parts")),
+        const bool shareable;
+
+        Download(Job& owner, const ed2k::Link& file, bool share)
+            : job(owner), link(file), path(partial_path(owner.transfer)), map_path(partial_path(owner.transfer, "parts")), shareable(share),
               parts_((file.size + kPartSize - 1) / kPartSize, Part::Missing), received_(parts_.size(), 0)
         {
             file_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
@@ -168,7 +220,7 @@ private:
         {
             std::lock_guard lock(mutex_);
             const auto address = connection.remote_address();
-            const bool known = callbacks_.contains(client_id) || std::any_of(sources_.begin(), sources_.end(), [&](const auto& source) {
+            const bool known = callbacks_.contains(client_id) || callers_.contains(address) || std::any_of(sources_.begin(), sources_.end(), [&](const auto& source) {
                 return source.endpoint.address == address;
             });
             if (!known || stop || incoming_.size() >= 16) return false;
@@ -184,6 +236,32 @@ private:
             std::optional<ed2k::Connection> connection(std::move(incoming_.front()));
             incoming_.pop_front();
             return connection;
+        }
+
+        bool knows(std::uint32_t address, std::uint32_t client_id)
+        {
+            std::lock_guard lock(mutex_);
+            return callbacks_.contains(client_id) || callers_.contains(address) ||
+                   std::any_of(sources_.begin(), sources_.end(), [&](const auto& source) { return source.endpoint.address == address; });
+        }
+
+        // False if this address was already asked to call.
+        bool expect_caller(std::uint32_t address)
+        {
+            std::lock_guard lock(mutex_);
+            return callers_.insert(address).second;
+        }
+
+        std::vector<ed2k::Hash> hashes() { std::lock_guard lock(mutex_); return hashes_; }
+
+        // What others can already have of a file of several parts
+        std::optional<ed2k::SharedFile> shared()
+        {
+            std::lock_guard lock(mutex_);
+            if (!shareable || hashes_.empty() || std::find(parts_.begin(), parts_.end(), Part::Done) == parts_.end()) return std::nullopt;
+            ed2k::SharedFile file{link.hash, link.size, link.name, hashes_, {}, ed2k::open_shared(path.string())};
+            for (const auto part : parts_) file.parts.push_back(part == Part::Done);
+            return file.file ? std::optional(std::move(file)) : std::nullopt;
         }
 
         void expect_callback(std::uint32_t client_id)
@@ -290,6 +368,14 @@ private:
             return path;
         }
 
+        // Reserve time for received data. Returns how far we are ahead of the limit.
+        Clock::duration spend(Clock::duration cost)
+        {
+            std::lock_guard lock(mutex_);
+            next_free_ = std::max(next_free_, Clock::now()) + cost;
+            return next_free_ - Clock::now();
+        }
+
         void fail(std::string reason) { std::lock_guard lock(mutex_); if (failure_.empty()) failure_ = std::move(reason); }
         void check_failure()
         {
@@ -312,8 +398,9 @@ private:
         std::vector<ed2k::Hash> hashes_;
         std::vector<Source> sources_;
         std::deque<ed2k::Connection> incoming_;
-        std::set<std::uint32_t> callbacks_;
+        std::set<std::uint32_t> callbacks_, callers_;
         std::string failure_;
+        Clock::time_point next_free_{};
     };
 
     // Lets the listener find a download while it runs
@@ -377,7 +464,7 @@ private:
                     const auto deadline = Clock::now() + std::chrono::seconds(30);
                     while (!reached && Clock::now() < deadline)
                         if (const auto packet = connection.receive(std::chrono::seconds(1)))
-                            reached = packet->protocol == ed2k::kEdonkey && packet->opcode == kHelloAnswer;
+                            reached = packet->protocol == ed2k::kEdonkey && packet->opcode == kHelloAnswer && !is_self(*packet);
                     if (reached) exchange(download, connection);
                 }
                 catch (const DownloadStopped&) { throw; }
@@ -530,14 +617,229 @@ private:
         return true;
     }
 
-    // Keep a download within its limit by sleeping in proportion to the data.
-    // Each connection does this, so the limit is shared between them.
+    // Keep a download within its limit, which all its connections share. Short
+    // delays are saved up, because a sleep takes at least 50 ms.
     static void throttle(Download& download, std::uint64_t bytes)
     {
         const auto limit = download.job.control.rate_limit.load();
         if (limit <= 0) return;
-        const double seconds = static_cast<double>(bytes) * std::max(1, download.transferring.load()) / static_cast<double>(limit);
-        HttpClient::wait(std::chrono::milliseconds(static_cast<int>(std::min(seconds, 30.0) * 1000)), download.stop);
+        const auto ahead = download.spend(std::chrono::duration_cast<Clock::duration>(
+            std::chrono::duration<double>(static_cast<double>(bytes) / static_cast<double>(limit))));
+        if (ahead > std::chrono::milliseconds(50))
+            HttpClient::wait(std::chrono::duration_cast<std::chrono::milliseconds>(std::min<Clock::duration>(ahead, std::chrono::seconds(30))), download.stop);
+    }
+
+    // Kad
+
+    std::shared_ptr<kad::Client> kad()
+    {
+        std::lock_guard lock(settings_mutex_);
+        return settings_.kad ? kad_ : nullptr;
+    }
+
+    void ask_kad(Download& download)
+    {
+        try
+        {
+            while (true)
+            {
+                const auto client = kad();
+                if (client)
+                    try
+                    {
+                        client->find_sources(download.link.hash, download.link.size, download.stop, [&](const kad::Source& source) {
+                            if (!source.behind_firewall) download.add_source(source.endpoint);
+                            else if (reachable() && listen_port_ != 0 && download.expect_caller(source.endpoint.address))
+                                client->request_callback(source, download.link.hash, listen_port_);
+                        });
+                    }
+                    catch (const DownloadStopped&) { throw; }
+                    catch (const std::exception&) {}
+                HttpClient::wait(!client ? std::chrono::seconds(5) : client->contact_count() == 0 ? std::chrono::seconds(300) : std::chrono::seconds(1800), download.stop);
+            }
+        }
+        catch (const DownloadStopped&) {}
+    }
+
+    // A server gives a high number to clients that it can connect to. Unknown
+    // counts as reachable, so that it works without servers.
+    bool reachable() const { return client_id_ == 0 || client_id_ >= 0x1000000; }
+
+    // Sharing
+
+    struct Finished
+    {
+        ed2k::Hash hash{};
+        std::uint64_t size{0};
+        std::int64_t modified{0};
+        std::vector<ed2k::Hash> hashes;
+        std::string path;
+    };
+
+    static std::string hex(const ed2k::Hash& hash)
+    {
+        std::string text;
+        for (const auto byte : hash) { text += "0123456789abcdef"[byte >> 4]; text += "0123456789abcdef"[byte & 15]; }
+        return text;
+    }
+    static std::optional<ed2k::Hash> unhex(std::string_view text)
+    {
+        if (text.size() != 32 || text.find_first_not_of("0123456789abcdef") != std::string_view::npos) return std::nullopt;
+        ed2k::Hash hash;
+        for (std::size_t i = 0; i < 16; ++i) hash[i] = static_cast<std::uint8_t>(std::stoi(std::string(text.substr(i * 2, 2)), nullptr, 16));
+        return hash;
+    }
+
+    std::filesystem::path shared_path() const { return options_.state_directory / "ed2k-shared"; }
+
+    // Keep the same identity, by which others recognise us in their queues.
+    void load_identity()
+    {
+        if (options_.state_directory.empty()) return;
+        std::error_code ignored;
+        std::filesystem::create_directories(options_.state_directory, ignored);
+        const auto path = options_.state_directory / "ed2k-identity";
+        std::string text;
+        std::ifstream(path) >> text;
+        if (const auto hash = unhex(text)) user_hash_ = *hash;
+        else std::ofstream(path) << hex(user_hash_) << '\n';
+    }
+
+    bool is_self(const ed2k::Packet& answer) const
+    {
+        return answer.payload.size() >= 16 && std::memcmp(answer.payload.data(), user_hash_.data(), 16) == 0;
+    }
+
+    // Each file takes two lines: hash, size, time and part hashes, then the path.
+    void load_shared()
+    {
+        if (options_.state_directory.empty()) return;
+        std::ifstream saved(shared_path());
+        for (std::string line, path; std::getline(saved, line) && std::getline(saved, path);)
+        {
+            std::istringstream fields(line);
+            Finished file;
+            std::string word;
+            fields >> word >> file.size >> file.modified;
+            const auto hash = unhex(word);
+            if (!hash || !fields) continue;
+            file.hash = *hash;
+            file.path = path;
+            while (fields >> word) if (const auto part = unhex(word)) file.hashes.push_back(*part);
+            finished_[file.hash] = std::move(file);
+        }
+    }
+
+    void share(const ed2k::Link& link, std::vector<ed2k::Hash> hashes, const std::string& path)
+    {
+        struct stat info{};
+        if (path.find('\n') != std::string::npos || ::stat(path.c_str(), &info) != 0) return;
+        std::lock_guard lock(shared_mutex_);
+        finished_[link.hash] = {link.hash, link.size, modified(info), std::move(hashes), path};
+        if (options_.state_directory.empty()) return;
+        const auto part = shared_path().string() + ".part";
+        {
+            std::ofstream saved(part, std::ios::trunc);
+            for (const auto& [hash, file] : finished_)
+            {
+                saved << hex(hash) << ' ' << file.size << ' ' << file.modified;
+                for (const auto& piece : file.hashes) saved << ' ' << hex(piece);
+                saved << '\n' << file.path << '\n';
+            }
+        }
+        std::error_code ignored;
+        std::filesystem::rename(part, shared_path(), ignored);
+    }
+
+    static std::int64_t modified(const struct stat& info) { return std::int64_t{info.st_mtim.tv_sec} * 1000000000 + info.st_mtim.tv_nsec; }
+
+    // Only as long as the file is where it was and nobody changed it.
+    static std::optional<ed2k::SharedFile> open_finished(const Finished& file)
+    {
+        ed2k::SharedFile result{file.hash, file.size, std::filesystem::path(file.path).filename().string(), file.hashes, {}, ed2k::open_shared(file.path)};
+        struct stat info{};
+        if (!result.file || ::fstat(*result.file, &info) != 0 || !S_ISREG(info.st_mode) ||
+            static_cast<std::uint64_t>(info.st_size) != file.size || modified(info) != file.modified) return std::nullopt;
+        return result;
+    }
+
+    std::optional<ed2k::SharedFile> find_shared(const ed2k::Hash& hash)
+    {
+        {
+            std::lock_guard lock(shared_mutex_);
+            if (const auto it = finished_.find(hash); it != finished_.end())
+                if (auto file = open_finished(it->second)) return file;
+        }
+        std::lock_guard lock(downloads_mutex_);
+        for (auto* download : downloads_) if (download->link.hash == hash) if (auto file = download->shared()) return file;
+        return std::nullopt;
+    }
+
+    std::vector<ed2k::Hash> all_shared()
+    {
+        std::vector<ed2k::Hash> hashes;
+        {
+            std::lock_guard lock(shared_mutex_);
+            for (const auto& [hash, file] : finished_) hashes.push_back(hash);
+        }
+        std::lock_guard lock(downloads_mutex_);
+        for (auto* download : downloads_) if (download->shareable) hashes.push_back(download->link.hash);
+        return hashes;
+    }
+
+    // Nodes keep an entry for five hours.
+    void publish_shared()
+    {
+        std::map<ed2k::Hash, Clock::time_point> next;
+        Clock::time_point checked{};
+        try
+        {
+            while (true)
+            {
+                HttpClient::wait(std::chrono::seconds(1), stop_listening_);
+                const auto client = kad();
+                if (!client || !uploader_.enabled() || listen_port_ == 0) continue;
+                for (const auto& hash : all_shared())
+                {
+                    if (const auto it = next.find(hash); it != next.end() && Clock::now() < it->second) continue;
+                    const auto file = find_shared(hash);
+                    if (!file) continue;
+                    if (!options_.servers.empty() && (checked == Clock::time_point{} || Clock::now() - checked > std::chrono::minutes(30)))
+                    {
+                        checked = Clock::now();
+                        for (const auto& server : options_.servers)
+                        {
+                            try { if (const auto endpoint = ed2k::parse_endpoint(server)) if (ask_server(nullptr, *endpoint, stop_listening_)) break; }
+                            catch (const DownloadStopped&) { throw; }
+                            catch (const std::exception&) {}
+                        }
+                    }
+                    // Nobody could use an entry that leads to a closed port.
+                    int stored = 0;
+                    if (reachable())
+                    {
+                        try { stored = client->publish(hash, file->size, user_hash_, listen_port_, stop_listening_); }
+                        catch (const DownloadStopped&) { throw; }
+                        catch (const std::exception&) {}
+                    }
+                    next[hash] = Clock::now() + (stored > 0 ? std::chrono::minutes(290) : options_.private_network ? std::chrono::minutes(0) : std::chrono::minutes(30));
+                }
+            }
+        }
+        catch (const DownloadStopped&) {}
+    }
+
+    // Call a client whose turn it is to download from us.
+    std::optional<ed2k::Connection> call(const ed2k::Endpoint& client, std::atomic<bool>& stop)
+    {
+        auto connection = ed2k::Connection::open(client, stop, std::chrono::seconds(15));
+        ed2k::Writer hello;
+        hello.u8(16);
+        connection.send(ed2k::kEdonkey, kHello, hello.data + hello_body());
+        for (const auto deadline = Clock::now() + std::chrono::seconds(20); Clock::now() < deadline;)
+            if (const auto packet = connection.receive(std::chrono::seconds(1)))
+                if (packet->protocol == ed2k::kEdonkey && packet->opcode == kHelloAnswer) return connection;
+        return std::nullopt;
     }
 
     // Servers
@@ -550,7 +852,7 @@ private:
             {
                 for (const auto& server : options_.servers)
                 {
-                    try { if (const auto endpoint = ed2k::parse_endpoint(server)) ask_server(download, *endpoint); }
+                    try { if (const auto endpoint = ed2k::parse_endpoint(server)) ask_server(&download, *endpoint, download.stop); }
                     catch (const DownloadStopped&) { throw; }
                     catch (const std::exception&) {}  // Try the next server
                 }
@@ -560,9 +862,11 @@ private:
         catch (const DownloadStopped&) {}
     }
 
-    void ask_server(Download& download, const ed2k::Endpoint& endpoint)
+    // Look for sources, or without a download only learn whether our port is
+    // open. True if the server answered.
+    bool ask_server(Download* download, const ed2k::Endpoint& endpoint, std::atomic<bool>& stop)
     {
-        auto connection = ed2k::Connection::open(endpoint, download.stop, std::chrono::seconds(15));
+        auto connection = ed2k::Connection::open(endpoint, stop, std::chrono::seconds(15));
         ed2k::Writer login;
         login.hash(user_hash_).u32(0).u16(listen_port_).u32(3)
             .tag(0x01, "FetchStation").tag(0x11, 0x3C)
@@ -581,15 +885,16 @@ private:
                 const auto id = reader.u32();
                 client_id_ = id;
                 low_id = id < 0x1000000;
+                if (!download) return true;
                 ed2k::Writer request;
-                request.hash(download.link.hash);
-                if (download.link.size > 0xFFFFFFFFull) request.u32(0).u64(download.link.size);
-                else request.u32(static_cast<std::uint32_t>(download.link.size));
+                request.hash(download->link.hash);
+                if (download->link.size > 0xFFFFFFFFull) request.u32(0).u64(download->link.size);
+                else request.u32(static_cast<std::uint32_t>(download->link.size));
                 connection.send(ed2k::kEdonkey, kGetSources, request.data);
             }
-            else if (packet->opcode == kFoundSources)
+            else if (packet->opcode == kFoundSources && download)
             {
-                if (reader.hash() != download.link.hash) continue;
+                if (reader.hash() != download->link.hash) continue;
                 for (int left = reader.u8(); left > 0; --left)
                 {
                     ed2k::Endpoint source;
@@ -597,11 +902,11 @@ private:
                     source.port = reader.u16();
                     std::uint32_t id;
                     std::memcpy(&id, &source.address, 4);
-                    if (id >= 0x1000000) download.add_source(source);
+                    if (id >= 0x1000000) download->add_source(source);
                     else if (!low_id)
                     {
                         // Behind a firewall: the server asks it to call us.
-                        download.expect_callback(id);
+                        download->expect_callback(id);
                         connection.send(ed2k::kEdonkey, kCallbackRequest, ed2k::Writer().u32(id).data);
                     }
                 }
@@ -609,9 +914,11 @@ private:
                 deadline = std::min(deadline, Clock::now() + std::chrono::seconds(10));
             }
         }
+        return !low_id;
     }
 
-    // Incoming connections, by which clients tell us our turn has come
+    // Incoming connections, by which clients tell us our turn has come or ask
+    // for a file
 
     void start_listening()
     {
@@ -645,22 +952,46 @@ private:
             if (::poll(&entry, 1, 200) <= 0) continue;
             const int descriptor = ::accept4(listen_socket_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
             if (descriptor < 0) continue;
-            try
-            {
-                ed2k::Connection connection(descriptor, stop_listening_);
-                // Short, because one slow caller holds up the others.
-                const auto packet = connection.receive(std::chrono::seconds(3));
-                if (!packet || packet->protocol != ed2k::kEdonkey || packet->opcode != kHello) continue;
-                ed2k::Reader reader(packet->payload);
-                reader.u8();
-                reader.hash();
-                const auto id = reader.u32();
-                connection.send(ed2k::kEdonkey, kHelloAnswer, hello_body());
-                std::lock_guard lock(downloads_mutex_);
-                for (auto* download : downloads_) if (download->offer(connection, id)) break;
-            }
-            catch (const std::exception&) {}
+            // Owned here, so that it closes even if there are too many callers.
+            const auto connection = std::make_shared<ed2k::Connection>(descriptor, stop_listening_);
+            callers_.start(64, [this, connection] { answer(*connection); });
         }
+    }
+
+    void answer(ed2k::Connection& connection)
+    {
+        const auto packet = connection.receive(std::chrono::seconds(10));
+        if (!packet || packet->protocol != ed2k::kEdonkey || packet->opcode != kHello) return;
+        ed2k::Reader reader(packet->payload);
+        reader.u8();
+        reader.hash();
+        const auto id = reader.u32();
+        const auto port = reader.u16();
+        connection.send(ed2k::kEdonkey, kHelloAnswer, hello_body());
+        const auto address = connection.remote_address();
+        bool known = false;
+        {
+            std::lock_guard lock(downloads_mutex_);
+            for (auto* download : downloads_) known = known || download->knows(address, id);
+        }
+        bool wants_file = !known;
+        // It can be a source of ours and a client at the same time: see what it says.
+        for (const auto deadline = Clock::now() + std::chrono::milliseconds(1500); known && uploader_.enabled() && Clock::now() < deadline;)
+        {
+            auto next = connection.receive(std::chrono::milliseconds(100));
+            if (!next || next->protocol != ed2k::kEdonkey) continue;
+            wants_file = ed2k::Uploader::is_request(*next);
+            connection.unread(std::move(*next));
+            break;
+        }
+        if (wants_file)
+        {
+            // A low number means that it cannot be called.
+            if (uploader_.enabled()) uploader_.serve(connection, {address, id != 0 && id < 0x1000000 ? std::uint16_t{0} : port});
+            return;
+        }
+        std::lock_guard lock(downloads_mutex_);
+        for (auto* download : downloads_) if (download->offer(connection, id)) break;
     }
 
     const Ed2kOptions options_;
@@ -671,7 +1002,14 @@ private:
     int listen_socket_{-1};
     std::mutex downloads_mutex_;
     std::set<Download*> downloads_;
-    std::thread listener_;
+    std::mutex settings_mutex_;
+    Ed2kSettings settings_;
+    std::shared_ptr<kad::Client> kad_;
+    std::mutex shared_mutex_;
+    std::map<ed2k::Hash, Finished> finished_;
+    ed2k::ThreadGroup callers_;
+    std::thread listener_, publisher_;
+    ed2k::Uploader uploader_;
 };
 
 } // namespace tf::infrastructure::engines

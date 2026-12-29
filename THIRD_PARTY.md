@@ -32,5 +32,5 @@ GoogleTest (BSD, 3 clauses) is only used by the tests.
 
 ## Programs in the Docker image
 
-The image is based on Ubuntu and installs FFmpeg, Python and curl from its
-packages. Their licences are in `/usr/share/doc` in the image.
+The image is based on Ubuntu and installs FFmpeg, Python, curl, par2 and unar from
+its packages. Their licences are in `/usr/share/doc` in the image.

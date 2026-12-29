@@ -265,7 +265,7 @@ private:
     static void remove_partial_files(const tf::domain::Transfer& transfer)
     {
         std::error_code error;
-        for (const auto& path : partial_files(transfer)) std::filesystem::remove(path, error);
+        for (const auto& path : partial_files(transfer)) std::filesystem::remove_all(path, error);
     }
 
     // A failed transfer keeps its data so that a retry can continue, but
@@ -277,6 +277,7 @@ private:
             const auto extension = path.extension();
             if (extension == ".meta" || extension == ".parts") continue;  // Notes about the data
             std::error_code error;
+            if (std::filesystem::is_directory(path, error)) return;
             if (std::filesystem::file_size(path, error) > 0 || error) return;
         }
         remove_partial_files(transfer);

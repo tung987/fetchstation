@@ -2,6 +2,26 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.4.0
+
+### Added
+
+- Usenet downloads from NZB files: upload them, put them in a watched folder, or use the
+  link of an indexer or RSS feed. Damaged downloads are repaired with PAR2 data, and RAR,
+  7z and ZIP archives are unpacked. Enter your news server under **Settings > Usenet**.
+- eD2k finds sources through Kad, the network without servers, and can share the files
+  it downloads. Sharing is off by default: turn it on under **Settings > eD2k**.
+- Notifications by WhatsApp and Discord.
+
+### Changed
+
+- The Docker image contains `par2` and `unar`. An installation without Docker needs them
+  to repair and unpack Usenet downloads.
+
+### Fixed
+
+- eD2k downloads with a speed limit are no longer much slower than the limit.
+
 ## 2.3.0
 
 ### Added

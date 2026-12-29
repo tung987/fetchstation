@@ -23,7 +23,7 @@ using ProtocolList = std::vector<std::pair<std::string, bool>>;
 
 inline ProtocolList default_protocols()
 {
-    return {{"BitTorrent", true}, {"HTTP/HTTPS", true}, {"FTP/SFTP/SCP", true}, {"YouTube", true}, {"eD2k", true}};
+    return {{"BitTorrent", true}, {"HTTP/HTTPS", true}, {"FTP/SFTP/SCP", true}, {"YouTube", true}, {"eD2k", true}, {"Usenet", true}};
 }
 
 // Admin controller for user management, settings, protocols, RSS feeds,

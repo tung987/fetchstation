@@ -12,6 +12,7 @@
 #include "transfer_manager.hpp"
 #include "transfer_settings_repository.hpp"
 #include "transfer_source.hpp"
+#include "usenet_engine.hpp"
 #include "youtube_engine.hpp"
 
 #include <algorithm>
@@ -57,14 +58,16 @@ public:
         BitTorrentEngine* bittorrent_engine,
         FetcherEngine* fetcher_engine,
         YouTubeEngine* youtube_engine,
-        Ed2kEngine* ed2k_engine)
+        Ed2kEngine* ed2k_engine,
+        UsenetEngine* usenet_engine = nullptr)
         : queue_manager_(queue_manager),
           transfer_manager_(transfer_manager),
           event_bus_(event_bus),
           bittorrent_engine_(bittorrent_engine),
           fetcher_engine_(fetcher_engine),
           youtube_engine_(youtube_engine),
-          ed2k_engine_(ed2k_engine)
+          ed2k_engine_(ed2k_engine),
+          usenet_engine_(usenet_engine)
     {
     }
 
@@ -351,8 +354,8 @@ public:
         return is_active_torrent(id) && bittorrent_engine_->set_file_priority(id, file_index, priority);
     }
 
-    // Delete what a transfer downloaded: a torrent's own files, or the single
-    // file another engine reported. Never removes the destination directory,
+    // Delete what a transfer downloaded: a torrent's own files, the folder made for
+    // a Usenet download, or the single file another engine reported. Never removes the destination directory,
     // which may be shared.
     bool remove_data(const std::string& id)
     {
@@ -381,7 +384,12 @@ public:
             if (other.id != id && output_of(other) == output) return false;
         if (active_transfers_.contains(id) && !cancel(id)) return false;
         std::error_code error;
-        if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(output, error)) || error) return false;
+        const auto kind = std::filesystem::symlink_status(output, error);
+        // The Usenet engine always makes a new folder, so all of it is this transfer's.
+        if (!error && engine == usenet_engine_ && std::filesystem::is_directory(kind) &&
+            std::filesystem::path(output).lexically_normal() != std::filesystem::path(transfer->destination + "/").lexically_normal().parent_path())
+            return std::filesystem::remove_all(output, error) > 0 && !error;
+        if (!std::filesystem::is_regular_file(kind) || error) return false;
         return std::filesystem::remove(output, error) && !error;
     }
 
@@ -405,7 +413,8 @@ public:
     {
         std::lock_guard lock(mutex_);
         for (TransferEngine* engine : {static_cast<TransferEngine*>(fetcher_engine_), static_cast<TransferEngine*>(bittorrent_engine_),
-                                       static_cast<TransferEngine*>(youtube_engine_), static_cast<TransferEngine*>(ed2k_engine_)})
+                                       static_cast<TransferEngine*>(youtube_engine_), static_cast<TransferEngine*>(ed2k_engine_),
+                                       static_cast<TransferEngine*>(usenet_engine_)})
             if (engine) engine->poll();
         log_milestones();
         if (activity_logger_)
@@ -664,6 +673,7 @@ private:
             case SourceType::BitTorrent: return bittorrent_engine_;
             case SourceType::YouTube: return youtube_engine_;
             case SourceType::Ed2k: return ed2k_engine_;
+            case SourceType::Usenet: return usenet_engine_;
             case SourceType::Fetch: return fetcher_engine_;
         }
         return nullptr;
@@ -676,6 +686,7 @@ private:
             case SourceType::BitTorrent: return "BitTorrent";
             case SourceType::YouTube: return "YouTube";
             case SourceType::Ed2k: return "eD2k";
+            case SourceType::Usenet: return "Usenet";
             case SourceType::Fetch: return "HTTP/FTP";
         }
         return "";
@@ -849,6 +860,7 @@ private:
     FetcherEngine* fetcher_engine_;
     YouTubeEngine* youtube_engine_;
     Ed2kEngine* ed2k_engine_;
+    UsenetEngine* usenet_engine_;
     TransferLogger* transfer_logger_{};
     ActivityLogger* activity_logger_{};
     StatsRepository* stats_repository_{};

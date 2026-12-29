@@ -133,7 +133,7 @@ public:
         if (source.starts_with("magnet:")) return "Magnet link";
         if (source.starts_with("ed2k:")) return "eD2k link";
         const auto scheme = source.find("://");
-        if (scheme == std::string::npos) return "Torrent file";
+        if (scheme == std::string::npos) return source.ends_with(".nzb") ? "NZB file" : "Torrent file";
         auto host = source.substr(scheme + 3);
         host = host.substr(0, host.find_first_of("/?#"));
         if (const auto user = host.rfind('@'); user != std::string::npos) host.erase(0, user + 1);
@@ -157,7 +157,8 @@ private:
     static std::string kind(const tf::domain::Transfer& transfer)
     {
         const auto result = DirectoryBrowserController::kind_of(SharedControllerBase::transfer_name(transfer));
-        const bool torrent = transfer.source.starts_with("magnet:") || transfer.source.ends_with(".torrent");
+        const bool torrent = transfer.source.starts_with("magnet:") || transfer.source.ends_with(".torrent") ||
+                             tf::application::classify_source(transfer.source) == tf::application::SourceType::Usenet;
         return torrent && result == "file" ? "folder" : result;
     }
 

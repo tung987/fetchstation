@@ -18,9 +18,9 @@
   <div class="add-panel-row add-panel-upload">
     <label class="upload-label" for="torrent-file-input">
       <span class="upload-icon">📁</span>
-      <span class="upload-text">Upload .torrent file</span>
+      <span class="upload-text">Upload .torrent or .nzb file</span>
     </label>
-    <input type="file" id="torrent-file-input" accept=".torrent,application/x-bittorrent" multiple class="upload-input" onchange="uploadTorrent()">
+    <input type="file" id="torrent-file-input" accept=".torrent,.nzb,application/x-bittorrent,application/x-nzb" multiple class="upload-input" onchange="uploadTorrent()">
     <span id="upload-filename" class="upload-filename"></span>
   </div>
   <div id="add-toast" class="toast hidden"></div>
@@ -45,7 +45,7 @@
 <div class="empty-state" role="status">
   <span class="empty-state-icon">📥</span>
   <h2>{{#has_finished}}No active transfers{{/has_finished}}{{^has_finished}}No transfers yet{{/has_finished}}</h2>
-  <p>Add a URL, magnet link, or torrent file to get started.</p>
+  <p>Add a URL, magnet link, torrent or NZB file to get started.</p>
   {{#has_finished}}<p><a href="/history">See finished transfers in History</a></p>{{/has_finished}}
 </div>
 {{/transfers}}

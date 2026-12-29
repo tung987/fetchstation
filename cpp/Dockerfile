@@ -11,8 +11,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     curl \
     ca-certificates \
     ffmpeg \
+    par2 \
     python3 \
     tzdata \
+    unar \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system tfuser \
     && useradd --system --gid tfuser --home-dir /var/lib/fetchstation --shell /usr/sbin/nologin tfuser \

@@ -96,6 +96,19 @@ TEST(AdminSettings, RefusesValuesThatCannotWork)
     EXPECT_FALSE(accepts("notify", "telegram_token", "1/../x"));
     EXPECT_FALSE(accepts("notify", "ntfy_token", "a\r\nX: y"));
     EXPECT_FALSE(accepts("backup", "backup_keep", 0));
+    EXPECT_TRUE(accepts("notify", "discord_url", "https://discord.com/api/webhooks/1/a_B-c"));
+    EXPECT_FALSE(accepts("notify", "discord_url", "http://discord.com/api/webhooks/1/a"));
+    EXPECT_TRUE(accepts("notify", "whatsapp_to", "491701234567"));
+    EXPECT_FALSE(accepts("notify", "whatsapp_to", "+49 170"));
+    EXPECT_FALSE(accepts("notify", "whatsapp_phone_id", "1/../2"));
+    EXPECT_TRUE(accepts("usenet", "usenet_host", "news.example.com"));
+    EXPECT_FALSE(accepts("usenet", "usenet_host", "news.example.com/x"));
+    EXPECT_FALSE(accepts("usenet", "usenet_port", 0));
+    EXPECT_FALSE(accepts("usenet", "usenet_password", "a\r\nQUIT"));
+    EXPECT_FALSE(accepts("ed2k", "ed2k_upload_slots", 0));
+    EXPECT_FALSE(accepts("ed2k", "ed2k_nodes_url", "file:///etc/passwd"));
+    EXPECT_FALSE(settings.get("ed2k")["ed2k_share"].asBool()) << "sharing must be a choice";
+    for (const auto* key : {"whatsapp_token", "discord_url", "usenet_password"}) EXPECT_TRUE(application::AdminSettings::is_secret(key)) << key;
 }
 
 TEST(AdminSettingsTemplate, ContainsAllSettingsTabsAndSaveControls)

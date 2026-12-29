@@ -221,6 +221,8 @@ public:
             return "eD2k link";
         }
 
+        if (source.starts_with('/') && source.ends_with(".nzb")) return tf::application::nzb_title(source);
+
         // File paths: show basename
         if (source.size() > 0 && source[0] == '/')
         {

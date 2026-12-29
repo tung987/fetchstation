@@ -16,5 +16,6 @@ FetchStation's rewrite supports more protocols than the legacy PHP app ever did 
 
 ## Later changes
 
-- eD2k became a small native client for downloads only, without Kad, instead of a vendored aMule.
+- eD2k became a small native client instead of a vendored aMule. Since 2.4.0 it searches Kad and can share files.
+- Usenet was added in 2.4.0, with the programs `par2` and `unar` for repair and unpacking.
 - RSS auto-download, torrent search, archive extraction and torrent creation are included after all.

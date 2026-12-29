@@ -173,6 +173,7 @@ public:
     Writer& u64(std::uint64_t value) { return integer(value, 8); }
     Writer& raw(const void* bytes, std::size_t size) { data.append(static_cast<const char*>(bytes), size); return *this; }
     Writer& hash(const Hash& value) { return raw(value.data(), value.size()); }
+    Writer& raw_text(std::string_view text) { return raw(text.data(), text.size()); }
     Writer& address(std::uint32_t value) { return raw(&value, 4); }
     Writer& tag(std::uint8_t name, std::uint32_t value) { return u8(0x03).u16(1).u8(name).u32(value); }
     Writer& tag(std::uint8_t name, std::string_view value)
@@ -239,7 +240,7 @@ class Connection
 public:
     Connection(int descriptor, std::atomic<bool>& stop) : descriptor_(descriptor), stop_(&stop) {}
     Connection(Connection&& other) noexcept
-        : descriptor_(std::exchange(other.descriptor_, -1)), stop_(other.stop_), buffer_(std::move(other.buffer_)) {}
+        : descriptor_(std::exchange(other.descriptor_, -1)), stop_(other.stop_), buffer_(std::move(other.buffer_)), front_(std::move(other.front_)) {}
     ~Connection() { if (descriptor_ >= 0) ::close(descriptor_); }
 
     static Connection open(const Endpoint& endpoint, std::atomic<bool>& stop, std::chrono::milliseconds timeout)
@@ -287,9 +288,13 @@ public:
         }
     }
 
+    // Give a packet back, to be received again.
+    void unread(Packet packet) { front_ = std::move(packet); }
+
     // The next packet, or nothing if none arrives in time.
     std::optional<Packet> receive(std::chrono::milliseconds timeout)
     {
+        if (front_) return std::exchange(front_, std::nullopt);
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         while (true)
         {
@@ -335,6 +340,7 @@ private:
     int descriptor_;
     std::atomic<bool>* stop_;
     std::string buffer_;
+    std::optional<Packet> front_;
 };
 
 } // namespace tf::infrastructure::engines::ed2k

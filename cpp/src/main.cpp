@@ -25,6 +25,7 @@
 #include "infrastructure/engines/libtorrent_engine.hpp"
 #include "infrastructure/engines/youtube_engine.hpp"
 #include "infrastructure/engines/ed2k_engine.hpp"
+#include "infrastructure/engines/usenet_engine.hpp"
 #include "infrastructure/events/in_memory_event_bus.hpp"
 #include "infrastructure/persistence/schema_manager.hpp"
 #include "infrastructure/persistence/sqlite_activity_logger.hpp"
@@ -308,12 +309,19 @@ int main(int argc, char* argv[])
         fetcher_engine = std::make_unique<tf::infrastructure::engines::LibcurlFetcherEngine>(event_bus, &cookie_repo);
     if (config.youtube_enabled)
         youtube_engine = std::make_unique<tf::infrastructure::engines::YoutubeEngine>(event_bus);
+    const auto ed2k_settings = [&] {
+        const auto values = admin_settings.get("ed2k");
+        return tf::infrastructure::engines::Ed2kSettings{values["ed2k_kad"].asBool(), values["ed2k_nodes_url"].asString(),
+            {values["ed2k_share"].asBool(), values["ed2k_upload_slots"].asInt(), values["ed2k_upload_rate"].asInt()}};
+    };
     if (config.ed2k_enabled)
         ed2k_engine = std::make_unique<tf::infrastructure::engines::Ed2kEngine>(event_bus,
-            tf::infrastructure::engines::Ed2kOptions{static_cast<std::uint16_t>(config.ed2k_port), config.ed2k_servers});
+            tf::infrastructure::engines::Ed2kOptions{static_cast<std::uint16_t>(config.ed2k_port), config.ed2k_servers, state_directory},
+            ed2k_settings());
+    tf::infrastructure::engines::UsenetEngine usenet_engine(event_bus);
     const tf::infrastructure::web::ProtocolList protocols{
         {"BitTorrent", config.bittorrent_enabled}, {"HTTP/HTTPS", config.http_enabled},
-        {"FTP/SFTP/SCP", config.http_enabled}, {"YouTube", config.youtube_enabled}, {"eD2k", config.ed2k_enabled}};
+        {"FTP/SFTP/SCP", config.http_enabled}, {"YouTube", config.youtube_enabled}, {"eD2k", config.ed2k_enabled}, {"Usenet", true}};
 
     // Set global auth service for fallback authentication in controllers
     tf::infrastructure::web::SharedControllerBase::set_auth_service(&auth_service);
@@ -321,7 +329,7 @@ int main(int argc, char* argv[])
     // Transfer scheduler: wires queue → engines
     tf::application::TransferScheduler scheduler(
         queue, transfer_manager, event_bus,
-        bt_engine.get(), fetcher_engine.get(), youtube_engine.get(), ed2k_engine.get());
+        bt_engine.get(), fetcher_engine.get(), youtube_engine.get(), ed2k_engine.get(), &usenet_engine);
 
     scheduler.configure_logger(transfer_logger);
 
@@ -425,7 +433,10 @@ int main(int argc, char* argv[])
         notifier.configure({
             .telegram_token = notify["telegram_token"].asString(), .telegram_chat = notify["telegram_chat"].asString(),
             .ntfy_url = notify["ntfy_url"].asString(), .ntfy_token = notify["ntfy_token"].asString(),
-            .webhook_url = notify["webhook_url"].asString(),
+            .webhook_url = notify["webhook_url"].asString(), .discord_url = notify["discord_url"].asString(),
+            .whatsapp_token = notify["whatsapp_token"].asString(), .whatsapp_phone_id = notify["whatsapp_phone_id"].asString(),
+            .whatsapp_to = notify["whatsapp_to"].asString(), .whatsapp_template = notify["whatsapp_template"].asString(),
+            .whatsapp_language = notify["whatsapp_language"].asString(),
             .smtp_url = notify["smtp_url"].asString(), .smtp_user = notify["smtp_user"].asString(),
             .smtp_password = notify["smtp_password"].asString(),
             .email_from = notify["email_from"].asString(), .email_to = notify["email_to"].asString()});
@@ -438,6 +449,11 @@ int main(int argc, char* argv[])
         };
         rss_dl.set_filter({lines("rss_include"), lines("rss_exclude")});
         if (bt_engine) bt_engine->configure_network(torrent_network());
+        if (ed2k_engine) ed2k_engine->configure(ed2k_settings());
+        const auto usenet = admin_settings.get("usenet");
+        usenet_engine.configure({{usenet["usenet_host"].asString(), usenet["usenet_port"].asInt(), usenet["usenet_tls"].asBool(),
+                                  usenet["usenet_user"].asString(), usenet["usenet_password"].asString(), usenet["usenet_connections"].asInt()},
+                                 usenet["usenet_unpack"].asBool()});
 
         tf::application::DefaultTransferService::Defaults defaults;
         defaults.auto_start = transfer["auto_start_on_add"].asBool();

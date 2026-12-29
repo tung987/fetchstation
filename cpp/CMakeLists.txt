@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 # The only place that sets the version; the pages and the user agent use it.
-project(FetchStation VERSION 2.3.0 LANGUAGES CXX)
+project(FetchStation VERSION 2.4.0 LANGUAGES CXX)
 add_compile_definitions(FS_VERSION="${PROJECT_VERSION}")
 
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -17,6 +17,7 @@ find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(CURL CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
 find_package(LibtorrentRasterbar CONFIG REQUIRED)
 
 # Argon2 — find via pkg-config or manual path (vcpkg static lib)
@@ -28,6 +29,7 @@ target_link_libraries(fetchstation PRIVATE
     unofficial::sqlite3::sqlite3
     CURL::libcurl
     OpenSSL::Crypto
+    ZLIB::ZLIB
     LibtorrentRasterbar::torrent-rasterbar
     ${ARGON2_LIBRARY}
 )
@@ -89,8 +91,20 @@ if(BUILD_TESTING)
     target_compile_features(tf_ed2k_engine_tests PRIVATE cxx_std_20)
     target_include_directories(tf_ed2k_engine_tests PRIVATE src)
     target_link_libraries(tf_ed2k_engine_tests PRIVATE
+        ZLIB::ZLIB
         CURL::libcurl
         Threads::Threads
+        GTest::gtest_main
+        unofficial::sqlite3::sqlite3
+    )
+
+    add_executable(tf_usenet_engine_tests tests/usenet_engine_test.cpp)
+    target_compile_features(tf_usenet_engine_tests PRIVATE cxx_std_20)
+    target_include_directories(tf_usenet_engine_tests PRIVATE src)
+    target_link_libraries(tf_usenet_engine_tests PRIVATE
+        CURL::libcurl
+        ZLIB::ZLIB
+        Drogon::Drogon
         GTest::gtest_main
         unofficial::sqlite3::sqlite3
     )
@@ -260,6 +274,7 @@ if(BUILD_TESTING)
     gtest_discover_tests(tf_fetcher_engine_tests)
     gtest_discover_tests(tf_youtube_engine_tests)
     gtest_discover_tests(tf_ed2k_engine_tests)
+    gtest_discover_tests(tf_usenet_engine_tests)
     gtest_discover_tests(tf_auth_integration_tests)
     gtest_discover_tests(tf_ingest_tests)
     gtest_discover_tests(tf_web_page_tests)

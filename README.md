@@ -1,6 +1,6 @@
 # FetchStation
 
-**Manage downloads on your own server from any browser: BitTorrent, HTTP, FTP, SFTP, YouTube and eD2k.**
+**Manage downloads on your own server from any browser: BitTorrent, HTTP, FTP, SFTP, YouTube, eD2k and Usenet.**
 
 A complete rewrite in C++20 of the PHP application
 [TorrentFlux-NG](https://github.com/epsylon3/torrentflux). It is an independent
@@ -15,13 +15,14 @@ project, not maintained by the original authors.
 ## Features
 
 ### Transfers
-- BitTorrent and magnet links, HTTP(S), FTP(S), SFTP, SCP, YouTube and eD2k.
+- BitTorrent and magnet links, HTTP(S), FTP(S), SFTP, SCP, YouTube, eD2k with Kad, and Usenet with
+  repair and unpacking.
 - Queue with limits, priorities, reordering, seeding rules and saved profiles.
-- Torrent search, RSS feeds, watched folders and `.torrent` uploads.
+- Torrent search, RSS feeds, watched folders, `.torrent` and `.nzb` uploads.
 - Torrent creation.
 
 Some YouTube videos are [refused by YouTube](docs/installation.md#protocol-notes),
-and eD2k is download-only. See all [known limits](docs/status.md#known-limits).
+and Usenet needs an account with a provider. See all [known limits](docs/status.md#known-limits).
 
 ### Web interface
 - Live transfer list with details, files, peers and logs for each transfer.
@@ -32,7 +33,7 @@ and eD2k is download-only. See all [known limits](docs/status.md#known-limits).
 
 ### Administration
 - Users, RSS feeds, watched folders and server settings.
-- Notifications by Telegram, ntfy, email or webhook, a speed schedule, RSS filters,
+- Notifications by WhatsApp, Telegram, Discord, ntfy, email or webhook, a speed schedule, RSS filters,
   storage limits per user, and a VPN or proxy for torrents.
 - Automatic backups, maintenance, system check, server monitor and transfer logs.
 - Downloads on a NAS, a network share (SMB or NFS) or another drive, with Docker.

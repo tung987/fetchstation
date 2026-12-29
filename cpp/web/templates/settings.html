@@ -78,9 +78,15 @@ const SECTIONS = {
     notify_waiting: {label: 'When downloads wait for space'},
     telegram_token: {label: 'Telegram bot token', type: 'password', help: 'From @BotFather in Telegram.'},
     telegram_chat: {label: 'Telegram chat ID', help: 'Send your bot a message first, or it may not write to you.'},
+    whatsapp_token: {label: 'WhatsApp access token', type: 'password', help: 'Needs a free Meta developer app with WhatsApp. Use a permanent token of a system user; the one shown at first ends after a day.'},
+    whatsapp_phone_id: {label: 'WhatsApp phone number ID', help: 'Of the sending number, from the API Setup page of the app. Not the phone number itself.'},
+    whatsapp_to: {label: 'Send WhatsApp to', help: 'Phone number with country code, only digits, such as 491701234567.'},
+    whatsapp_template: {label: 'WhatsApp template', help: 'Name of an approved template with two values, {\u007b1}} for the event and {\u007b2}} for the details. Without one, WhatsApp only delivers messages within 24 hours after you last wrote to the sending number.'},
+    whatsapp_language: {label: 'Template language', help: 'Such as en or en_US, as in the template.'},
+    discord_url: {label: 'Discord webhook', type: 'password', help: 'In Discord: Edit channel, Integrations, Webhooks, Copy webhook URL.'},
     ntfy_url: {label: 'ntfy address', help: 'With the topic, such as https://ntfy.sh/my-secret-topic'},
     ntfy_token: {label: 'ntfy access token', type: 'password', help: 'Only for protected topics.'},
-    webhook_url: {label: 'Webhook address', help: 'Receives JSON. Works with Discord and Slack.'},
+    webhook_url: {label: 'Webhook address', help: 'Receives JSON. Works with Slack.'},
     smtp_url: {label: 'Mail server', help: 'Such as smtps://smtp.example.com:465 or smtp://smtp.example.com:587'},
     smtp_user: {label: 'Mail user name'},
     smtp_password: {label: 'Mail password', type: 'password', help: 'Only sent through an encrypted connection.'},
@@ -91,6 +97,20 @@ const SECTIONS = {
     torrent_proxy: {label: 'SOCKS5 proxy', help: 'Such as proxy.example.com:1080. Others then cannot connect to you, so sharing is slower.'},
     torrent_proxy_user: {label: 'Proxy user name'},
     torrent_proxy_password: {label: 'Proxy password', type: 'password'}}},
+  usenet: {icon: '📰', title: 'Usenet', text: 'The news server for NZB files. You need an account with a Usenet provider.', fields: {
+    usenet_host: {label: 'Server', help: 'Such as news.example.com'},
+    usenet_port: {label: 'Port', min: 1, max: 65535, help: 'Usually 563 with encryption and 119 without.'},
+    usenet_tls: {label: 'Encrypt the connection', help: 'Without it, others on the way can read your password.'},
+    usenet_user: {label: 'User name'},
+    usenet_password: {label: 'Password', type: 'password'},
+    usenet_connections: {label: 'Connections', min: 1, max: 50, help: 'For all downloads together. Your provider sets how many you may use.'},
+    usenet_unpack: {label: 'Unpack archives', help: 'RAR, 7z and ZIP files are unpacked and then removed.'}}},
+  ed2k: {icon: '🫏', title: 'eD2k', text: 'How files are found and shared on the eD2k network, also known from eMule.', fields: {
+    ed2k_kad: {label: 'Use Kad', help: 'Finds sources without a server. Other members see the address of this server and what it looks for.'},
+    ed2k_nodes_url: {label: 'First contacts of Kad', help: 'Address of a nodes.dat file, read when no contacts are known yet.'},
+    ed2k_share: {label: 'Share eD2k downloads', help: 'Others can download files that were started while this is on, from the first complete part on. Share only what you may. Needs port 4662 to be open from the internet.'},
+    ed2k_upload_slots: {label: 'Uploads at the same time', min: 1, max: 20},
+    ed2k_upload_rate: {label: 'Upload limit', type: 'rate', help: 'For all eD2k uploads together. 0 means no limit.'}}},
   backup: {icon: '💾', title: 'Automatic backups', text: 'Copies of the database: users, settings and transfers, not the downloaded files. Find them under Administration, Backups.', fields: {
     backup_enabled: {label: 'Make backups automatically'},
     backup_interval_hours: {label: 'Every', unit: 'hours', min: 1},
@@ -102,7 +122,7 @@ const SECTIONS = {
     visible_columns: {label: 'Visible columns', type: 'checks', choices: COLUMNS}}},
   directory: {icon: '📁', title: 'Folders', text: 'Personal folders and folders to watch.', fields: {
     enable_home_dirs: {label: 'A folder for each user', help: 'Downloads go to a folder named after the user.'},
-    watch_dir_paths: {label: 'Watched folders', help: 'New .torrent files in them start by themselves. One folder per line.'}}},
+    watch_dir_paths: {label: 'Watched folders', help: 'New .torrent and .nzb files in them start by themselves. One folder per line.'}}},
   search: {icon: '🔎', title: 'Search engines', text: 'Sites used by the Search page, in this order.', fields: {
     enabled_engines: {label: 'Engines', type: 'engines'}, engine_order: {type: 'hidden'}}},
   stats: {icon: '📈', title: 'Statistics', text: 'The record of how much is transferred.', fields: {
