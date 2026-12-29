@@ -320,7 +320,7 @@ def run_tests():
 
         # Check stats bar
         stats_text = page.locator(".stats-bar").inner_text().lower()
-        log("Stats bar shows counts", "active" in stats_text or "queued" in stats_text)
+        log("Stats bar shows counts", "downloading" in stats_text or "queued" in stats_text)
 
         screenshot(page, "05-dashboard-all-transfers")
 

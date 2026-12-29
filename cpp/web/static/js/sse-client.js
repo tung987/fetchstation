@@ -11,10 +11,9 @@ async function loadDisplayPreferences() {
         if (!FS_THEMES.includes(localTheme)) applyTheme(theme);
         const table = document.getElementById('dashboard-transfers');
         if (!table) return;
-        const names = ['reorder','indicator','select','name','size','progress','speed','peers','status','actions'];
         const hidden = new Set(config.hidden_columns || []);
-        for (const row of table.rows)
-            Array.from(row.cells).forEach((cell, index) => cell.hidden = hidden.has(names[index]));
+        document.querySelectorAll('.transfer-list-controls [data-column], #dashboard-transfers [data-column]')
+            .forEach(part => { part.hidden = hidden.has(part.dataset.column); });
         transferPager.start(table, config);
         document.querySelectorAll('[data-timestamp]').forEach(element => {
             const date = new Date(element.dataset.timestamp);
@@ -342,11 +341,163 @@ async function transferControl(transferId, action) {
     }
 }
 
+async function stopSeeding(transferId) {
+    try {
+        const response = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/cancel`,
+            { method: 'POST', headers: { 'X-FS-CSRF': getCsrfToken() } });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        showToast('Seeding stopped. The files stay, and the transfer is in the history.', 'success');
+        setTimeout(() => window.location.reload(), 1000);
+    } catch (error) {
+        showToast(`Could not stop seeding: ${error.message}`, 'error');
+    }
+}
+
 // The status in an event is a number and can be from just before the change.
 const STATUS_AFTER_EVENT = {
     Created: 'queued', Queued: 'queued', Started: 'running', Resumed: 'running',
     Paused: 'paused', Completed: 'completed', Failed: 'failed'
 };
+
+const actionIcon = path => `<svg class="action-icon" viewBox="0 0 20 20" aria-hidden="true">${path}</svg>`;
+const ACTION_ICONS = {
+    pause: actionIcon('<path d="M7 4v12M13 4v12" stroke-width="3"/>'),
+    play: actionIcon('<path d="M6 3.5v13l10.5-6.5z" fill="currentColor"/>'),
+    folder: actionIcon('<path d="M2.5 15.5v-11h5l2 2.5h8v8.5z"/>'),
+    more: actionIcon('<path d="M4 10h.01M10 10h.01M16 10h.01" stroke-width="3"/>'),
+    info: actionIcon('<circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v4.3M10 6.4v.1"/>'),
+    stop: actionIcon('<rect x="4.5" y="4.5" width="11" height="11" rx="1.5"/>'),
+    again: actionIcon('<path d="M16 10a6 6 0 1 1-1.8-4.3M16 3v3.5h-3.5"/>'),
+    trash: actionIcon('<path d="M3.5 5.5h13M8 5.5v-2h4v2M5.2 5.5l.8 11h8l.8-11M8.4 8.8v4.6M11.6 8.8v4.6"/>')
+};
+
+// What can be done with a transfer: the first is its button, the others are in the menu.
+function transferActions(row) {
+    const id = row.dataset.transferId;
+    const control = (label, icon, action) => ({ label, icon, run: () => transferControl(id, action) });
+    const folder = { label: 'Open folder', icon: 'folder', href: row.dataset.folder || '/dir' };
+    const cancel = control('Cancel', 'stop', 'cancel');
+    const own = {
+        running: [control('Pause', 'pause', 'pause'), cancel, control('Force stop', 'stop', 'force-stop')],
+        paused: [control('Resume', 'play', 'resume'), cancel],
+        queued: [control('Start', 'play', 'resume'), control('Take out of the queue', 'stop', 'dequeue')],
+        seeding: [folder, { label: 'Stop seeding', icon: 'stop', run: () => stopSeeding(id) }],
+        completed: [folder, control('Restart', 'again', 'restart'), control('Wipe and retry', 'again', 'wipe')],
+        failed: [control('Restart', 'again', 'restart'), control('Wipe and retry', 'again', 'wipe')]
+    }[row.dataset.status] || [control('Restart', 'again', 'restart')];
+    const [main, ...others] = own;
+    return { main, others: [{ label: 'Details', icon: 'info', href: `/transfers/${encodeURIComponent(id)}` }, ...others,
+        { label: 'Delete…', icon: 'trash', danger: true, run: () => deleteTransfer(id) }] };
+}
+
+function closeTransferMenus(except) {
+    document.querySelectorAll('.action-menu:not([hidden])').forEach(menu => {
+        if (menu === except) return;
+        menu.hidden = true;
+        menu.previousElementSibling.setAttribute('aria-expanded', 'false');
+    });
+}
+
+function renderTransferActions(row) {
+    const cell = row.querySelector('.transfer-actions');
+    if (!cell) return;
+    const hadFocus = cell.contains(document.activeElement);
+    const { main, others } = transferActions(row);
+    const build = (action, style) => {
+        const item = document.createElement(action.href ? 'a' : 'button');
+        if (action.href) item.href = action.href;
+        else {
+            item.type = 'button';
+            item.addEventListener('click', () => {
+                if (item.closest('.action-menu')) { cell.querySelector('.more-button').focus(); closeTransferMenus(); }
+                action.run();
+            });
+        }
+        item.className = style;
+        item.innerHTML = ACTION_ICONS[action.icon];
+        const label = document.createElement('span');
+        label.textContent = action.label;
+        item.append(label);
+        return item;
+    };
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'btn more-button';
+    more.innerHTML = ACTION_ICONS.more;
+    more.title = 'More';
+    more.setAttribute('aria-label', `More actions for ${row.querySelector('.transfer-name').textContent.trim()}`);
+    more.setAttribute('aria-expanded', 'false');
+    const menu = document.createElement('div');
+    menu.className = 'action-menu';
+    menu.hidden = true;
+    menu.append(...others.map(action => build(action, action.danger ? 'menu-item menu-danger' : 'menu-item')));
+    more.addEventListener('click', () => {
+        closeTransferMenus(menu);
+        menu.hidden = !menu.hidden;
+        more.setAttribute('aria-expanded', String(!menu.hidden));
+        if (menu.hidden) return;
+        // Upwards where there is no room below
+        menu.classList.remove('opens-up');
+        const box = menu.getBoundingClientRect();
+        menu.classList.toggle('opens-up', box.bottom > window.innerHeight && more.getBoundingClientRect().top > box.height);
+    });
+    cell.replaceChildren(build(main, 'btn main-action'), more, menu);
+    if (hadFocus) cell.querySelector('.main-action').focus();
+}
+
+document.addEventListener('click', event => { if (!event.target.closest('.transfer-actions')) closeTransferMenus(); });
+document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const open = document.querySelector('.action-menu:not([hidden])');
+    if (!open) return;
+    closeTransferMenus();
+    open.previousElementSibling.focus();
+});
+
+function formatTimeLeft(seconds) {
+    const minutes = Math.ceil(seconds / 60), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
+    if (minutes <= 1) return 'Under 1 min';
+    if (!hours) return `${minutes} min`;
+    if (!days) return `${hours} h ${minutes % 60} min`;
+    return days > 30 ? 'Over 30 days' : `${days} d ${hours % 24} h`;
+}
+
+// The answer a row starts with, and a few words that explain it.
+function leadText(status, stats) {
+    const percent = `${(Math.max(0, Math.min(1, Number(stats?.progress || 0))) * 100).toFixed(1)}%`;
+    if (status === 'paused') return ['Paused', `${percent} done`];
+    if (status === 'seeding') return ['Ready', 'still seeding'];
+    if (status === 'completed') return ['Ready', 'finished'];
+    if (status !== 'running') return [status.charAt(0).toUpperCase() + status.slice(1), ''];
+    if (!stats) return ['Starting', ''];
+    if (stats.state === 'checking files') return ['Checking', 'the files on disk'];
+    if (['fetching metadata', 'fetching torrent file'].includes(stats.state)) return ['Starting', 'getting the file list'];
+    if (Number(stats.progress) >= 1) return ['Finishing', ''];
+    if (Number(stats.eta_seconds) > 0) return [formatTimeLeft(Number(stats.eta_seconds)), 'left'];
+    return Number(stats.download_rate) > 0 ? ['Running', 'time left unknown'] : ['Waiting', 'no data coming in'];
+}
+
+const transferStats = new Map();
+function renderTransferLead(row) {
+    const lead = row.querySelector('.lead');
+    if (!lead) return;
+    const [text, note] = leadText(row.dataset.status, transferStats.get(row.dataset.transferId));
+    lead.textContent = text;
+    row.querySelector('.lead-note').textContent = note;
+}
+
+function updateTransferTotals() {
+    if (!document.getElementById('total-down')) return;
+    let down = 0, up = 0;
+    document.querySelectorAll('#dashboard-transfers .transfer-row').forEach(row => {
+        const stats = transferStats.get(row.dataset.transferId);
+        if (!stats || !['running', 'seeding'].includes(row.dataset.status)) return;
+        if (row.dataset.status === 'running') down += Number(stats.download_rate) || 0;
+        up += Number(stats.upload_rate) || 0;
+    });
+    document.getElementById('total-down').textContent = formatSpeed(down);
+    document.getElementById('total-up').textContent = formatSpeed(up);
+}
 
 function updateTransferRow(transferId, newStatus) {
     const row = Array.from(document.querySelectorAll('tr[data-transfer-id]'))
@@ -354,55 +505,20 @@ function updateTransferRow(transferId, newStatus) {
     if (!row || !newStatus) return;
 
     const status = String(newStatus).toLowerCase();
+    const changed = row.dataset.status !== status;
+    row.dataset.status = status;
     const badge = row.querySelector('.status-badge');
     if (badge) {
         badge.textContent = status.charAt(0).toUpperCase() + status.slice(1);
-        badge.className = `status-badge status-${status}`;
-        updateStatusLight(row, row.dataset.numSeeds ?? 0);
-        applySeedingVisibility();
+        badge.className = `visually-hidden status-badge status-${status}`;
         showWaitReason(transferId, badge, status);
     }
-
-    const actions = row.querySelector('.transfer-actions');
-    if (!actions) return;
-    actions.replaceChildren();
-
-    const addButton = (label, action, style) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = `btn btn-sm ${style}`;
-        button.textContent = label;
-        button.addEventListener('click', () => transferControl(transferId, action));
-        actions.appendChild(button);
-    };
-
-    if (status === 'running') {
-        addButton('Pause', 'pause', 'btn-warning');
-        addButton('Cancel', 'cancel', 'btn-danger');
-        addButton('Force Stop', 'force-stop', 'btn-danger');
-    }
-    if (status === 'paused') {
-        addButton('Resume', 'resume', 'btn-success');
-        addButton('Cancel', 'cancel', 'btn-danger');
-    }
-    if (status === 'queued') {
-        addButton('Start', 'resume', 'btn-success');
-        addButton('DeQueue', 'dequeue', 'btn-warning');
-    }
-    if (['completed', 'failed'].includes(status)) {
-        addButton('Restart', 'restart', 'btn-success');
-        addButton('Wipe & Retry', 'wipe', 'btn-warning');
-    }
-
-    if (row.querySelector('.transfer-check')) {
-        const deleteButton = document.createElement('button');
-        deleteButton.type = 'button';
-        deleteButton.className = 'btn btn-danger btn-sm';
-        deleteButton.textContent = 'Delete';
-        deleteButton.addEventListener('click', () => deleteTransfer(transferId));
-        actions.appendChild(deleteButton);
-    }
+    if (!['running', 'seeding'].includes(status)) row.querySelector('.speed-cell')?.replaceChildren();
+    renderTransferLead(row);
+    if (changed) renderTransferActions(row);  // Else a menu that is open would close
     updateStatsBar();
+    applyTransferFilter();
+    updateTransferTotals();
 }
 
 // A transfer that waits for disk space says so below its status.
@@ -424,26 +540,16 @@ async function showWaitReason(transferId, badge, status) {
 }
 
 function updateStatsBar() {
-    const statsBar = document.querySelector('.stats-bar');
-    if (!statsBar) return;
-
-    const rows = document.querySelectorAll('tr[data-transfer-id]');
-    let active = 0, queued = 0, paused = 0, completed = 0, failed = 0;
-
-    rows.forEach(row => {
-        const badge = row.querySelector('.status-badge');
-        if (!badge) return;
-        const status = badge.textContent.trim().toLowerCase();
-        if (status === 'running') active++;
-        else if (status === 'queued') queued++;
-        else if (status === 'paused') paused++;
-        else if (status === 'completed') completed++;
-        else if (status === 'failed') failed++;
-    });
-
-    const counts = { active, queued, paused, completed, failed };
-    for (const value of statsBar.querySelectorAll('[data-stat]'))
+    const bar = document.querySelector('.stats-bar');
+    if (!bar) return;
+    const rows = Array.from(document.querySelectorAll('#dashboard-transfers .transfer-row'), row => row.dataset.status);
+    const count = status => rows.filter(value => value === status).length;
+    const counts = { all: rows.length, running: count('running'), queued: count('queued'), paused: count('paused'),
+        seeding: count('seeding'), completed: count('completed') + count('seeding'), failed: count('failed') };
+    for (const value of bar.querySelectorAll('[data-stat]'))
         value.textContent = counts[value.dataset.stat] + Number(value.dataset.notListed || 0);
+    for (const status of ['queued', 'paused'])
+        bar.querySelector(`[data-filter="${status}"]`).hidden = !counts[status] && transferFilter() !== status;
 }
 
 async function loadTransferProfiles() {
@@ -463,31 +569,86 @@ async function loadTransferProfiles() {
 }
 document.addEventListener('DOMContentLoaded', loadTransferProfiles);
 
+// One source per line. Links that were pasted onto the same line are separated too;
+// other spaces stay, as names in eD2k links and paths can contain them.
+function splitSources(text) {
+    const sources = text.split(/[\r\n]+|\s+(?=(?:magnet:\?|ed2k:\/\/|https?:\/\/|ftps?:\/\/|sftp:\/\/|scp:\/\/))/i)
+        .map(source => source.trim()).filter(Boolean);
+    return [...new Set(sources)];
+}
+
+function updateSourceBox() {
+    const box = document.querySelector('#add-source');
+    const button = document.querySelector('#add-button');
+    if (!box) return;
+    box.rows = Math.min(8, box.value.split('\n').length);
+    const count = splitSources(box.value).length;
+    if (button) button.textContent = count > 1 ? `Add ${count} Transfers` : 'Add Transfer';
+}
+
+// What happened to several links or files. Known torrents are no error.
+function showAddedToast(added, known, failed) {
+    const parts = [];
+    if (added || !(known || failed)) parts.push(`${added} added`);
+    if (known) parts.push(`${known} already there`);
+    if (failed) parts.push(`${failed} failed`);
+    showToast(parts.join(', '), failed ? 'error' : added ? 'success' : 'info');
+}
+
 async function addTransfer() {
-    const source = document.querySelector('#add-source')?.value.trim() || '';
+    const box = document.querySelector('#add-source');
+    const button = document.querySelector('#add-button');
     const destination = document.querySelector('#add-destination')?.value.trim() || '';
-    if (!source) {
+    const profile = document.querySelector('#add-profile')?.value || '';
+    const sources = splitSources(box?.value || '');
+    if (!sources.length) {
         showToast('Enter a transfer source.', 'error');
         return;
     }
+    if (button?.disabled) return;
+    if (button) button.disabled = true;
 
-    try {
-        const response = await fetch('/api/transfers', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-FS-CSRF': getCsrfToken()
-            },
-            body: JSON.stringify({ source, destination, profile_id: document.querySelector('#add-profile')?.value || '' })
-        });
-        if (!response.ok) {
-            const failure = await response.json().catch(() => ({}));
-            throw new Error(failure.error || `HTTP ${response.status}`);
+    const failed = [], known = [];
+    for (const source of sources) {
+        try {
+            const response = await fetch('/api/transfers', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-FS-CSRF': getCsrfToken()
+                },
+                body: JSON.stringify({ source, destination, profile_id: profile })
+            });
+            if (!response.ok) {
+                const failure = await response.json().catch(() => ({}));
+                if (failure.duplicate) { known.push({ source, message: failure.error }); continue; }
+                throw new Error(failure.error || `HTTP ${response.status}`);
+            }
+        } catch (error) {
+            failed.push({ source, message: error.message });
         }
-        showToast('Transfer added successfully.', 'success');
+    }
+
+    const added = sources.length - failed.length - known.length;
+    const message = [...known, ...failed].map(item => `${item.source.slice(0, 60)}: ${item.message}`).join(' | ');
+    if (sources.length > 1) showAddedToast(added, known.length, failed.length);
+    else if (added) showToast('Transfer added successfully.', 'success');
+    else if (known.length) showToast(`This torrent is ${known[0].message}.`, 'info');
+    else showToast(`Failed to add transfer: ${failed[0].message}`, 'error');
+    if (added) {
+        sessionStorage.removeItem(filterKey);  // So that the new ones show
+        // What failed stays in the box, so it can be corrected.
+        if (message) sessionStorage.setItem('tf-add-results', JSON.stringify({
+            sources: failed.map(item => item.source).join('\n'), message }));
         setTimeout(() => window.location.reload(), 1000);
-    } catch (error) {
-        showToast(`Failed to add transfer: ${error.message}`, 'error');
+    } else {
+        if (button) button.disabled = false;
+        const result = document.querySelector('#upload-filename');
+        if (result && sources.length > 1) result.textContent = message;
+        if (known.length) {
+            box.value = failed.map(item => item.source).join('\n');
+            updateSourceBox();
+        }
     }
 }
 
@@ -500,7 +661,7 @@ async function uploadTorrent() {
     const destination = document.querySelector('#add-destination')?.value.trim() || '';
     const profile = document.querySelector('#add-profile')?.value || '';
     const results = [];
-    let succeeded = 0;
+    let succeeded = 0, known = 0;
     for (const file of files) {
         const formData = new FormData();
         formData.append('torrent_file', file);
@@ -516,18 +677,43 @@ async function uploadTorrent() {
             });
             if (!response.ok) {
                 const error = await response.json().catch(() => ({}));
+                if (error.duplicate) known++;
                 throw new Error(error.error || `HTTP ${response.status}`);
             }
             succeeded++;
-            results[results.length - 1] = `${file.name}: uploaded`;
+            results[results.length - 1] = `${file.name}: added`;
         } catch (error) {
             results[results.length - 1] = `${file.name}: ${error.message}`;
         }
         if (resultSpan) resultSpan.textContent = results.join(' | ');
     }
-    showToast(`${succeeded}/${files.length} torrents uploaded`, succeeded === files.length ? 'success' : 'error');
+    showAddedToast(succeeded, known, files.length - succeeded - known);
     fileInput.value = '';
+    if (!succeeded) return;
+    sessionStorage.removeItem(filterKey);
+    // The list only shows new transfers after a reload. What went wrong stays readable.
+    if (succeeded < files.length) sessionStorage.setItem('tf-add-results', JSON.stringify({ sources: '', message: results.join(' | ') }));
+    setTimeout(() => window.location.reload(), 1000);
 }
+
+document.addEventListener('DOMContentLoaded', () => {
+    const box = document.querySelector('#add-source');
+    if (!box) return;
+    const saved = sessionStorage.getItem('tf-add-results');
+    if (saved) {
+        sessionStorage.removeItem('tf-add-results');
+        try {
+            const results = JSON.parse(saved);
+            box.value = results.sources;
+            document.querySelector('#upload-filename').textContent = results.message;
+        } catch (error) { console.warn('Earlier results are unreadable', error); }
+    }
+    box.addEventListener('input', updateSourceBox);
+    box.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); addTransfer(); }
+    });
+    updateSourceBox();
+});
 
 function showToast(message, type = 'info') {
     const kind = ['success', 'error', 'info', 'warning'].includes(type) ? type : 'info';
@@ -886,36 +1072,23 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 
-// Keep filtering and lights in sync with initial stats, events and AJAX polling.
-const showSeedingKey = 'tf-show-seeding';
+// Which transfers are shown, until the browser tab is closed.
+const filterKey = 'tf-transfer-filter';
 const autoRefreshKey = 'tf-auto-refresh';
 
-function applySeedingVisibility() {
-    const show = localStorage.getItem(showSeedingKey) !== 'false';
-    const button = document.getElementById('toggle-seeding');
-    if (button) {
-        button.textContent = show ? 'Hide seeding' : 'Show seeding';
-        button.setAttribute('aria-pressed', String(show));
-    }
-    document.querySelectorAll('#dashboard-transfers tbody tr').forEach(row => {
-        const status = row.querySelector('.status-badge')?.textContent.trim().toLowerCase();
-        const filtered = !show && ['finished', 'seeding'].includes(status);
+function transferFilter() { return sessionStorage.getItem(filterKey) || 'all'; }
+
+function applyTransferFilter() {
+    const wanted = transferFilter();
+    document.querySelectorAll('[data-filter]').forEach(button =>
+        button.setAttribute('aria-pressed', String(button.dataset.filter === wanted)));
+    document.querySelectorAll('#dashboard-transfers .transfer-row').forEach(row => {
+        const filtered = wanted !== 'all' && row.dataset.status !== wanted;
         row.toggleAttribute('data-filtered', filtered);
-        row.hidden = filtered;
+        // Nothing is done to transfers that are not in view
+        if (filtered) row.querySelector('.transfer-check').checked = false;
     });
     transferPager.render();
-}
-
-function updateStatusLight(row, seeds) {
-    const light = row.querySelector('.status-light');
-    if (!light) return;
-    const status = row.querySelector('.status-badge')?.textContent.trim().toLowerCase();
-    // Row-state dots represent transfer status, not independent seed availability.
-    const normalized = ['running','seeding','paused','queued','completed','failed'].includes(status) ? status : 'queued';
-    const description = 'Transfer status: ' + normalized;
-    light.className = 'status-light status-light--' + normalized;
-    light.title = description;
-    light.setAttribute('aria-label', description);
 }
 
 let dashboardRefreshTimer = null;
@@ -976,6 +1149,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         .find(r => r.dataset.transferId === transferId);
                     if (orderedRow) transferBody.appendChild(orderedRow);
                 }
+                rememberTransferOrder();
                 transferPager.render();
             } catch (error) {
                 console.error('Transfer reorder failed:', error);
@@ -989,16 +1163,23 @@ document.addEventListener('DOMContentLoaded', () => {
             transferBody.querySelectorAll('.dragging').forEach(row => row.classList.remove('dragging'));
         });
     }
-    document.getElementById('toggle-seeding')?.addEventListener('click', () => {
-        localStorage.setItem(showSeedingKey, String(localStorage.getItem(showSeedingKey) === 'false'));
-        applySeedingVisibility();
-    });
+    const buttons = Array.from(document.querySelectorAll('[data-filter]'));
+    buttons.forEach(button => button.addEventListener('click', () => {
+        sessionStorage.setItem(filterKey, button.dataset.filter);
+        transferPager.page = 0;
+        updateStatsBar();
+        applyTransferFilter();
+    }));
+    const rows = Array.from(document.querySelectorAll('#dashboard-transfers .transfer-row'));
+    if (!rows.some(row => row.dataset.status === transferFilter())) sessionStorage.removeItem(filterKey);
+    rows.forEach(row => { renderTransferLead(row); renderTransferActions(row); });
+    rememberTransferOrder();
+    updateStatsBar();
     document.getElementById('toggle-auto-refresh')?.addEventListener('click', () => {
         localStorage.setItem(autoRefreshKey, String(localStorage.getItem(autoRefreshKey) === 'false'));
         configureDashboardRefresh();
     });
-    document.querySelectorAll('#dashboard-transfers tbody tr').forEach(row => updateStatusLight(row, 0));
-    applySeedingVisibility();
+    applyTransferFilter();
     configureDashboardRefresh();
 });
 
@@ -1006,14 +1187,21 @@ function updateDashboardStats(transferId, stats) {
     const row = Array.from(document.querySelectorAll('#dashboard-transfers tbody tr'))
         .find(row => row.dataset.transferId === String(transferId));
     if (!row || !stats) return;
+    transferStats.set(String(transferId), stats);
+    if (stats.state === 'seeding' && row.dataset.status === 'completed') updateTransferRow(transferId, 'seeding');
+    const status = row.dataset.status;
     const progress = Math.max(0, Math.min(100, Number(stats.progress || 0) * 100));
     row.querySelector('.progress-bar-fill').style.width = `${progress}%`;
     row.querySelector('.progress-text').textContent = `${progress.toFixed(1)}%`;
-    row.querySelector('.size-cell').textContent = formatBytes(stats.total_bytes);
-    row.querySelector('.speed-cell').textContent = formatSpeed(stats.download_rate);
-    row.querySelector('.peer-cell').textContent = `${stats.num_seeds ?? 0} / ${stats.num_peers ?? 0}`;
-    row.dataset.numSeeds = String(stats.num_seeds ?? 0);
-    updateStatusLight(row, row.dataset.numSeeds);
+    row.querySelector('.size-cell').textContent = Number(stats.total_bytes) > 0 ? formatBytes(stats.total_bytes) : 'Size unknown';
+    row.querySelector('.speed-cell').textContent = stats.state === 'checking files' ? ''
+        : status === 'seeding' ? `↑ ${formatSpeed(stats.upload_rate)}`
+        : status === 'running' ? `↓ ${formatSpeed(stats.download_rate)}` : '';
+    const seeds = Number(stats.num_seeds) || 0, peers = Number(stats.num_peers) || 0;
+    row.querySelector('.peer-cell').textContent = seeds || peers
+        ? `${seeds} ${seeds === 1 ? 'seed' : 'seeds'}, ${peers} ${peers === 1 ? 'peer' : 'peers'}` : '';
+    renderTransferLead(row);
+    updateTransferTotals();
 }
 
 async function refreshDashboardStats(transferId) {
@@ -1028,32 +1216,22 @@ async function refreshDashboardStats(transferId) {
     } catch (error) { console.error('Stats refresh failed:', error); }
 }
 
-const dashboardStatusOrder = ['queued', 'running', 'paused', 'completed', 'failed'];
-let dashboardSort = { column: '', ascending: true };
+const dashboardStatusOrder = ['running', 'queued', 'paused', 'seeding', 'completed', 'failed'];
+function rememberTransferOrder() {
+    document.querySelectorAll('#dashboard-transfers .transfer-row').forEach((row, index) => { row.dataset.order = index; });
+    const sort = document.getElementById('sort-transfers');
+    if (sort) sort.value = '';
+}
 function sortDashboard(column) {
-    const table = document.getElementById('dashboard-transfers');
-    if (!table) return;
-    dashboardSort.ascending = dashboardSort.column === column ? !dashboardSort.ascending : true;
-    dashboardSort.column = column;
-    const rows = Array.from(table.tBodies[0].rows);
-    rows.sort((a, b) => {
-        const value = row => column === 'name'
-            ? row.querySelector('.transfer-name').textContent.trim().toLowerCase()
-            : row.querySelector('.status-badge').textContent.trim().toLowerCase();
-        const left = value(a), right = value(b);
-        const result = column === 'status'
-            ? dashboardStatusOrder.indexOf(left) - dashboardStatusOrder.indexOf(right)
-            : left.localeCompare(right);
-        return dashboardSort.ascending ? result : -result;
-    });
-    table.tBodies[0].append(...rows);
+    const body = document.getElementById('dashboard-transfers')?.tBodies[0];
+    if (!body) return;
+    const name = row => row.querySelector('.transfer-name').textContent.trim();
+    const place = row => dashboardStatusOrder.indexOf(row.dataset.status);
+    const rows = Array.from(body.rows).sort((a, b) =>
+        (column === 'name' ? name(a).localeCompare(name(b), undefined, { numeric: true })
+            : column === 'status' ? place(a) - place(b) : 0) || a.dataset.order - b.dataset.order);
+    body.append(...rows);
     transferPager.render();
-    table.querySelectorAll('.sortable').forEach(header => {
-        header.querySelector('.sort-indicator').textContent = header.dataset.sort === column
-            ? (dashboardSort.ascending ? '▲' : '▼') : '';
-        header.setAttribute('aria-sort', header.dataset.sort === column
-            ? (dashboardSort.ascending ? 'ascending' : 'descending') : 'none');
-    });
 }
 
 function selectedTransferIds() {
@@ -1069,58 +1247,67 @@ function updateBulkBar() {
     const checks = Array.from(document.querySelectorAll('#dashboard-transfers tbody tr:not([hidden]) .transfer-check'));
     const checked = checks.filter(input => input.checked).length;
     const all = document.getElementById('select-all');
+    if (!all) return;
     all.checked = checks.length > 0 && checked === checks.length;
     all.indeterminate = checked > 0 && checked < checks.length;
 }
 async function bulkTransferAction(action) {
     const ids = selectedTransferIds();
     if (!ids.length) return;
-    if (action === 'delete' && !confirm(`Delete ${ids.length} selected transfers?`)) return;
-    try {
-        const results = await Promise.allSettled(ids.map(async id => {
-            const response = await fetch(`/api/transfers/${encodeURIComponent(id)}${action === 'delete' ? '' : '/' + action}`,
-                { method: action === 'delete' ? 'DELETE' : 'POST', headers: { 'X-FS-CSRF': getCsrfToken() } });
-            if (!response.ok) throw new Error(`${id}: HTTP ${response.status}`);
-        }));
-        const failed = results.filter(result => result.status === 'rejected');
-        if (failed.length) { alert(`${failed.length} transfers could not be updated.`); console.error(failed); }
-        location.reload();
-    } catch (error) { console.error('Bulk operation failed:', error); }
-}
-async function deleteTransfer(id) {
-    const choice = prompt('Delete transfer data? Enter KEEP to retain downloaded files or REMOVE to delete them.', 'KEEP');
-    if (choice === null) return;
-    const selection = choice.trim().toUpperCase();
-    if (selection !== 'KEEP' && selection !== 'REMOVE') {
-        alert('Enter KEEP or REMOVE. No changes were made.');
-        return;
+    let path = '/' + action;
+    if (action === 'delete') {
+        const choice = await askDelete(ids.length === 1 ? 'Delete this transfer?' : `Delete ${ids.length} transfers?`);
+        if (!choice) return;
+        path = `/delete?keep_data=${choice === 'keep'}`;
     }
-    if (selection === 'REMOVE' && !confirm('Permanently remove downloaded data for this transfer?')) return;
-    try {
-        const response = await fetch(`/api/transfers/${encodeURIComponent(id)}/delete?keep_data=${selection === 'KEEP'}`,
+    const results = await Promise.allSettled(ids.map(async id => {
+        const response = await fetch(`/api/transfers/${encodeURIComponent(id)}${path}`,
             { method: 'POST', headers: { 'X-FS-CSRF': getCsrfToken() } });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        location.reload();
-    } catch (error) { alert(`Delete failed: ${error.message}`); }
+        if (!response.ok) throw new Error(`${id}: HTTP ${response.status}`);
+    }));
+    const failed = results.filter(result => result.status === 'rejected');
+    if (failed.length) { alert(`${failed.length} transfers could not be updated.`); console.error(failed); }
+    location.reload();
 }
 
+// Asks what to do with the files. Answers 'keep', 'files', or null to change nothing.
+function askDelete(title, name = '') {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'delete-dialog';
+    dialog.setAttribute('aria-labelledby', 'ask-delete-title');
+    dialog.innerHTML = `<h2 id="ask-delete-title"></h2><p class="delete-name"></p>
+        <p class="delete-note">Keep what was downloaded, or delete those files as well?</p>
+        <div class="delete-buttons">
+          <button type="button" class="btn" value="">Cancel</button>
+          <button type="button" class="btn btn-danger-outline" value="files">Delete files too</button>
+          <button type="button" class="btn btn-primary" value="keep">Keep files</button>
+        </div>`;
+    dialog.querySelector('h2').textContent = title;
+    dialog.querySelector('.delete-name').textContent = name;
+    dialog.querySelector('.delete-name').hidden = !name;
+    document.body.append(dialog);
+    return new Promise(resolve => {
+        dialog.addEventListener('click', event => {
+            const button = event.target.closest('button');
+            if (button) dialog.close(button.value);
+        });
+        dialog.addEventListener('close', () => { dialog.remove(); resolve(dialog.returnValue || null); });
+        dialog.showModal();
+    });
+}
 
-// Advertise columns hidden beyond either horizontal scroll boundary.
-document.addEventListener('DOMContentLoaded', () => {
-    const scroller = document.querySelector('.transfer-table-scroll');
-    if (!scroller) return;
-    const updateScrollCue = () => {
-        const limit = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-        scroller.classList.toggle('scroll-more-left', scroller.scrollLeft > 2);
-        scroller.classList.toggle('scroll-more-right', scroller.scrollLeft < limit - 2);
-    };
-    scroller.addEventListener('scroll', updateScrollCue, { passive: true });
-    if (typeof ResizeObserver !== 'undefined') {
-        new ResizeObserver(updateScrollCue).observe(scroller);
-    }
-    window.addEventListener('resize', updateScrollCue);
-    updateScrollCue();
-});
+async function deleteTransfer(id) {
+    const row = Array.from(document.querySelectorAll('tr[data-transfer-id]')).find(item => item.dataset.transferId === String(id));
+    const choice = await askDelete('Delete this transfer?', row?.querySelector('.transfer-name').textContent.trim());
+    if (!choice) return;
+    try {
+        const response = await fetch(`/api/transfers/${encodeURIComponent(id)}/delete?keep_data=${choice === 'keep'}`,
+            { method: 'POST', headers: { 'X-FS-CSRF': getCsrfToken() } });
+        if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `HTTP ${response.status}`);
+        if (row) location.reload();
+        else location.href = '/';
+    } catch (error) { showToast(`Could not delete it: ${error.message}`, 'error'); }
+}
 
 document.addEventListener('DOMContentLoaded', () => {
     const table = document.getElementById('dashboard-transfers');
@@ -1132,18 +1319,11 @@ document.addEventListener('DOMContentLoaded', () => {
             Object.entries(stats).forEach(([id, data]) => updateDashboardStats(id, data));
         } catch (error) { console.error('Invalid initial stats:', error); }
     }
-    table.querySelectorAll('.sortable').forEach(header => {
-        header.addEventListener('click', () => sortDashboard(header.dataset.sort));
-        header.addEventListener('keydown', event => {
-            if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault(); sortDashboard(header.dataset.sort);
-            }
-        });
-    });
+    document.getElementById('sort-transfers')?.addEventListener('change', event => sortDashboard(event.target.value));
     table.addEventListener('change', event => {
         if (event.target.matches('.transfer-check')) updateBulkBar();
     });
-    document.getElementById('select-all').addEventListener('change', event => {
+    document.getElementById('select-all')?.addEventListener('change', event => {
         table.querySelectorAll('tbody tr:not([hidden]) .transfer-check').forEach(input => { input.checked = event.target.checked; });
         updateBulkBar();
     });

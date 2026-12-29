@@ -22,7 +22,7 @@ public:
 
         auto response = drogon::HttpResponse::newHttpResponse();
         response->setBody(html);
-        response->addHeader("Content-Type", "text/html");
+        response->setContentTypeString("text/html; charset=utf-8");
         callback(response);
     }
 };

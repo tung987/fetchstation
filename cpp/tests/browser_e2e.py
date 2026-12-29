@@ -169,11 +169,11 @@ def run_tests():
 
         if stats.count() > 0:
             stats_text = stats.inner_text().lower()
-            log("Stats shows Active count", "active" in stats_text)
-            log("Stats shows Queued count", "queued" in stats_text)
+            log("Filters show their counts", "downloading" in stats_text and "completed" in stats_text, stats_text.replace("\n", " ")[:80])
+            log("An empty queue has no filter", "queued" not in stats_text)
             log("Stats shows Completed count", "completed" in stats_text)
 
-        table = page.locator(".transfer-table")
+        table = page.locator("#dashboard-transfers")
         log("Transfer table exists", table.count() > 0)
 
         screenshot(page, "03-dashboard-empty")
@@ -210,6 +210,89 @@ def run_tests():
             f"id={r['body'].get('id')} status={r['body'].get('status')}")
         transfer_ids["ed2k"] = r["body"].get("id", "")
 
+        # Uploaded files appear in the list by themselves, under the name in the torrent
+        film = "\u751f\u5316\u5371\u673a.Upload.Test.2026"
+        def text(value):
+            value = value if isinstance(value, bytes) else value.encode()
+            return str(len(value)).encode() + b":" + value
+        torrent = (b"d" + text("info") + b"d" + text("length") + b"i5e" + text("name") + text(film) +
+                   text("piece length") + b"i16384e" + text("pieces") + text(b"x" * 20) + b"ee")
+        page.goto(f"{BASE}/")
+        page.wait_for_load_state("networkidle")
+        # The second one is refused, as a file that is too large would be
+        page.route("**/api/transfers/upload", lambda route: route.fulfill(status=413, json={"error": "too large"})
+                   if b"refused.torrent" in (route.request.post_data_buffer or b"") else route.continue_())
+        page.set_input_files("#torrent-file-input", [
+            {"name": "upload.torrent", "mimeType": "application/x-bittorrent", "buffer": torrent},
+            {"name": "refused.torrent", "mimeType": "application/x-bittorrent", "buffer": b"x"}])
+        row = page.locator("#dashboard-transfers tbody tr", has_text=film)
+        try:
+            row.wait_for(timeout=10000)
+            log("An uploaded torrent appears by itself with its name", True)
+            log("Its progress is shown", "%" in row.locator(".progress-text").inner_text())
+            log("A file that failed is still named", "refused.torrent: too large" in page.locator("#upload-filename").inner_text(),
+                page.locator("#upload-filename").inner_text())
+            page.unroute("**/api/transfers/upload")
+            def failed_ids():
+                history = api_call(page, "GET", "/api/transfers/history")["body"]
+                return {item["id"] for item in history if item["status"] == "Failed"}
+            before = failed_ids()
+            page.set_input_files("#torrent-file-input", [
+                {"name": "again.torrent", "mimeType": "application/x-bittorrent", "buffer": torrent}])
+            page.locator("#upload-filename", has_text="again.torrent: already in the transfer list").wait_for(timeout=10000)
+            toast = page.locator(".toast", has_text="1 already there")
+            log("That is not shown as an error", toast.count() == 1 and "error" not in toast.get_attribute("class"))
+            page.reload()
+            log("The same torrent is refused, without a failed entry", row.count() == 1 and
+                failed_ids() == before,
+                f"{len(before)} failed before, {len(failed_ids())} after")
+            api_call(page, "POST", "/api/transfers/" + row.get_attribute("data-transfer-id") + "/delete?keep_data=false", None, csrf_token)
+            # A file that is no torrent fails, and can be cleared from the history
+            with page.expect_response("**/api/transfers/upload"):
+                page.set_input_files("#torrent-file-input", [
+                    {"name": "bad.torrent", "mimeType": "application/x-bittorrent", "buffer": b"not a torrent"}])
+            page.goto(f"{BASE}/history")  # Away from the list, which reloads after an upload
+            for _ in range(20):
+                page.wait_for_timeout(500)
+                failed = failed_ids()
+                if failed - before: break
+            page.goto(f"{BASE}/history")
+            screenshot(page, "04-history-failed")
+            bad = (failed - before).pop()
+            page.click(f"[data-delete='{bad}']")
+            page.click("#delete-dialog [value='keep']")
+            page.wait_for_selector(f"[data-delete='{bad}']", state="detached", timeout=10000)
+            log("One transfer can be deleted from the history", failed_ids() == before)
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.click("#clear-failed")
+            page.wait_for_selector("#clear-failed", state="detached", timeout=10000)
+            log("Failed transfers can be cleared", bool(before) and not failed_ids(), f"{len(before)} before, {len(failed_ids())} after")
+            page.goto(f"{BASE}/")
+        except Exception as error:
+            log("An uploaded torrent appears by itself with its name", False, str(error)[:120])
+        page.unroute("**/api/transfers/upload")
+        screenshot(page, "04-after-upload")
+
+        # Several links at once: on lines of their own and pasted onto one line
+        names = ["Multi One", "Multi Two", "Multi Three"]
+        links = ["magnet:?xt=urn:btih:" + str(n) * 40 + "&dn=" + name.replace(" ", "%20") for n, name in enumerate(names, 1)]
+        page.goto(f"{BASE}/")
+        page.wait_for_load_state("networkidle")
+        page.fill("#add-source", f"{links[0]}\n\n{links[1]} {links[2]}\n{links[0]}\nnot a link\n")
+        log("The button counts the links", page.locator("#add-button").inner_text() == "Add 4 Transfers", page.locator("#add-button").inner_text())
+        page.click("#add-button")
+        try:
+            for name in names:
+                page.locator("#dashboard-transfers tbody tr", has_text=name).wait_for(timeout=10000)
+            log("Several links are added at once", all(page.locator("#dashboard-transfers tbody tr", has_text=n).count() == 1 for n in names))
+        except Exception as error:
+            log("Several links are added at once", False, str(error)[:120])
+        log("A link that failed stays in the box", page.input_value("#add-source") == "not a link", page.input_value("#add-source"))
+        screenshot(page, "04-after-several")
+        for name in names:
+            for row in page.locator("#dashboard-transfers tbody tr", has_text=name).all():
+                api_call(page, "POST", "/api/transfers/" + row.get_attribute("data-transfer-id") + "/delete?keep_data=false", None, csrf_token)
+
         # ================================================================
         # SECTION 5: DASHBOARD WITH TRANSFERS
         # ================================================================
@@ -236,7 +319,7 @@ def run_tests():
             log(f"Row {i+1} has action buttons", actions.count() > 0)
 
         stats_text = page.locator(".stats-bar").inner_text().lower()
-        log("Stats shows Active count", "active" in stats_text)
+        log("Filters show their counts", "downloading" in stats_text and "completed" in stats_text, stats_text.replace("\n", " ")[:80])
 
         screenshot(page, "04-dashboard-with-transfers")
 
@@ -295,6 +378,101 @@ def run_tests():
         log("Tested Pause flow", tested_pause)
         log("Tested Resume flow", tested_resume)
         log("Found Cancel button", found_cancel)
+
+        # What a row starts with, for each situation
+        leads = page.evaluate("""() => [
+            leadText('running', {progress: .4, download_rate: 1, eta_seconds: 4600}),
+            leadText('running', {progress: .4, download_rate: 1, eta_seconds: 20}),
+            leadText('running', {progress: .4, download_rate: 1, eta_seconds: 200000}),
+            leadText('running', {progress: .4, download_rate: 0, eta_seconds: -1}),
+            leadText('running', {progress: .4, state: 'checking files'}),
+            leadText('paused', {progress: .435}), leadText('seeding', {progress: 1})].map(item => item.join(' '))""")
+        log("Rows start with the time left", leads == ["1 h 17 min left", "Under 1 min left", "2 d 7 h left",
+            "Waiting no data coming in", "Checking the files on disk", "Paused 43.5% done", "Ready still seeding"], str(leads))
+        log("The free disk space is shown", "free" in page.locator(".transfer-totals").inner_text(), page.locator(".transfer-totals").inner_text())
+
+        # The menu of a row
+        row = page.locator(".transfer-row[data-transfer-id]").first
+        menu, more = row.locator(".action-menu"), row.locator(".more-button")
+        more.click()
+        items = menu.locator(".menu-item").all_inner_texts()
+        log("The menu has the other actions", menu.is_visible() and items[0] == "Details" and items[-1] == "Delete…", str(items))
+        box = menu.bounding_box()
+        log("The menu is inside the page", box["x"] >= 0 and box["x"] + box["width"] <= 1280)
+        page.evaluate("id => updateDashboardStats(id, {progress: .5, state: 'downloading'})", row.get_attribute("data-transfer-id"))
+        log("New numbers leave the menu open", menu.is_visible())
+        page.keyboard.press("Escape")
+        log("Escape closes it and returns to its button", not menu.is_visible() and more.evaluate("b => b === document.activeElement"))
+
+        # Filters
+        page.click("[data-filter='seeding']")
+        log("A filter without matches says so", page.locator(".transfer-row:visible").count() == 0 and
+            "Nothing to show" in page.locator(".pager-summary").inner_text())
+        page.click("[data-filter='all']")
+        shown = page.locator(".transfer-row:visible").count()
+        log("All shows every transfer again", shown == page.locator(".transfer-row").count() and shown > 0)
+        page.evaluate("id => { updateTransferRow(id, 'seeding'); }", row.get_attribute("data-transfer-id"))
+        folder = row.locator("a.main-action")
+        log("A finished torrent offers its folder", folder.inner_text() == "Open folder" and folder.get_attribute("href").startswith("/dir"),
+            folder.get_attribute("href"))
+        page.reload()
+        page.wait_for_load_state("networkidle")
+
+        # Deleting asks with buttons
+        def add(name, number):
+            return api_call(page, "POST", "/api/transfers", {"source": "magnet:?xt=urn:btih:" + number * 40 + "&dn=" + name,
+                "destination": DOWNLOADS}, csrf_token)["body"].get("id", "")
+        doomed, others = add("Doomed", "7"), [add("Doomed2", "8"), add("Doomed3", "9")]
+        page.reload()
+        page.wait_for_load_state("networkidle")
+        row = page.locator(f"[data-transfer-id='{doomed}']")
+        def ask():
+            row.locator(".more-button").click()
+            row.locator(".menu-danger").click()
+        ask()
+        log("Deleting names the transfer", "Doomed" in page.locator(".delete-dialog").inner_text())
+        screenshot(page, "05-delete-dialog")
+        page.click(".delete-dialog button[value='']")
+        page.wait_for_timeout(300)
+        log("Cancel deletes nothing", row.count() == 1 and page.locator(".delete-dialog").count() == 0)
+        ask()
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        log("Neither does Escape", api_call(page, "GET", "/api/transfers/" + doomed)["status"] == 200)
+        ask()
+        page.click(".delete-dialog button[value='keep']")
+        page.wait_for_selector(f"[data-transfer-id='{doomed}']", state="detached", timeout=10000)
+        log("Keep files deletes the transfer", api_call(page, "GET", "/api/transfers/" + doomed)["status"] == 404)
+        for other in others: page.check(f"[data-transfer-id='{other}'] .transfer-check")
+        page.click("#bulk-bar .btn-danger")
+        log("Several are deleted together", "2 transfers" in page.locator(".delete-dialog").inner_text())
+        page.click(".delete-dialog button[value='files']")
+        page.wait_for_selector(f"[data-transfer-id='{others[0]}']", state="detached", timeout=10000)
+        log("They are gone", page.locator(f"[data-transfer-id='{others[1]}']").count() == 0)
+
+        # Sorting, and back to the order of the user
+        page.wait_for_load_state("networkidle")
+        names = lambda: [text.strip() for text in page.locator(".transfer-row .transfer-name").all_inner_texts()]
+        before = names()
+        page.select_option("#sort-transfers", "name")
+        log("The list sorts by name", names() == page.evaluate("n => n.sort((a, b) => a.localeCompare(b, undefined, {numeric: true}))", before), str(names()))
+        page.select_option("#sort-transfers", "")
+        log("Your order comes back", names() == before)
+
+        # A phone shows everything without scrolling sideways
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.reload()
+        page.wait_for_load_state("networkidle")
+        wide = page.evaluate("""() => [document.documentElement.scrollWidth, ...[...document.querySelectorAll('.transfer-row *')]
+            .filter(e => e.getClientRects().length && !e.closest('.visually-hidden') && e.getBoundingClientRect().right > innerWidth + 1).map(e => e.className)]""")
+        log("The list fits a phone", wide == [390], str(wide)[:120])
+        page.locator(".more-button").first.click()
+        box = page.locator(".action-menu:visible").bounding_box()
+        log("So does the menu", box["x"] >= 0 and box["x"] + box["width"] <= 390)
+        screenshot(page, "05-phone")
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.reload()
+        page.wait_for_load_state("networkidle")
 
         screenshot(page, "05-dashboard-after-controls")
 

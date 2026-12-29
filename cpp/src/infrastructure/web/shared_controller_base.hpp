@@ -3,6 +3,8 @@
 #include <drogon/HttpController.h>
 #include <drogon/utils/Utilities.h>
 #include "templates.hpp"
+#include "../torrent_name.hpp"
+#include "../../application/transfer_scheduler.hpp"
 #include "../../application/authentication_service.hpp"
 #include "../../application/transfer_source.hpp"
 #include "../../domain/transfer.hpp"
@@ -31,7 +33,7 @@ public:
     {
         auto response = drogon::HttpResponse::newHttpResponse();
         response->setBody(html);
-        response->addHeader("Content-Type", "text/html");
+        response->setContentTypeString("text/html; charset=utf-8");
         return response;
     }
 
@@ -154,8 +156,12 @@ public:
     }
 
     // The name of what was downloaded, or one derived from the source
-    static std::string transfer_name(const tf::domain::Transfer& transfer)
+    static std::string transfer_name(const tf::domain::Transfer& transfer, tf::application::TransferScheduler* scheduler = nullptr)
     {
+        // Links to torrents do not tell the name, but the torrent does once it is loaded.
+        if (scheduler && !transfer.source.starts_with('/') &&
+            tf::application::classify_source(transfer.source) == tf::application::SourceType::BitTorrent)
+            if (const auto path = std::filesystem::path(scheduler->stored_path(transfer)); path.has_filename()) return path.filename().string();
         if (transfer.status == tf::domain::TransferStatus::Completed && !transfer.output_path.empty())
         {
             std::filesystem::path path(transfer.output_path);
@@ -223,6 +229,9 @@ public:
 
         if (source.starts_with('/') && source.ends_with(".nzb")) return tf::application::nzb_title(source);
 
+        if (source.starts_with('/') && source.ends_with(".torrent"))
+            if (const auto name = tf::infrastructure::torrent_name(source); !name.empty()) return name;
+
         // File paths: show basename
         if (source.size() > 0 && source[0] == '/')
         {
@@ -254,7 +263,12 @@ public:
         }
 
         // Fallback: truncate to 60 chars
-        if (source.size() > 60) return source.substr(0, 57) + "...";
+        if (source.size() > 60)
+        {
+            std::size_t end = 57;
+            while (end > 0 && (static_cast<unsigned char>(source[end]) & 0xC0) == 0x80) --end;  // Whole characters only
+            return source.substr(0, end) + "...";
+        }
         return source;
     }
 

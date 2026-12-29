@@ -40,6 +40,7 @@ public:
     void pause(const std::string& id) override { if (statuses_.count(id)) statuses_[id] = TransferStatus::Paused; }
     void resume(const std::string& id) override { if (statuses_.count(id)) statuses_[id] = TransferStatus::Running; }
     void cancel(const std::string& id) override { statuses_.erase(id); }
+    std::string torrent_id(const Transfer& transfer) override { return transfer.source.substr(0, transfer.source.find('&')); }
     std::optional<TransferStatus> status(const std::string& id) override
     {
         auto it = statuses_.find(id);
@@ -243,6 +244,41 @@ TEST(TransferScheduler, DispatchesHttpToFetcherEngine)
     auto status = fetcher.status("sched-002");
     ASSERT_TRUE(status.has_value());
     EXPECT_EQ(*status, TransferStatus::Running);
+}
+
+TEST(TransferScheduler, FindsTheSameTorrentUnlessItEnded)
+{
+    InMemoryEventBus bus;
+    MockBitTorrentEngine bt(bus);
+    tf::infrastructure::persistence::SqliteDatabase db(":memory:");
+    tf::infrastructure::persistence::SchemaManager::initialize(db);
+    tf::infrastructure::persistence::SqliteTransferRepository repo(db);
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager(repo, queue, bus);
+    TransferScheduler scheduler(queue, manager, bus, &bt, nullptr, nullptr, nullptr);
+
+    Transfer transfer;
+    transfer.id = "same-001";
+    transfer.owner_user_id = "user-1";
+    transfer.source = "magnet:?xt=urn:btih:abc123&dn=One";
+    transfer.destination = "/downloads";
+    const std::string again = "magnet:?xt=urn:btih:abc123&dn=Two";
+    for (const auto status : {TransferStatus::Queued, TransferStatus::Running, TransferStatus::Paused})
+    {
+        transfer.status = status;
+        repo.save(transfer);
+        const auto same = scheduler.same_torrent(again);
+        ASSERT_TRUE(same);
+        EXPECT_EQ(same->id, transfer.id);
+    }
+    EXPECT_FALSE(scheduler.same_torrent("magnet:?xt=urn:btih:def456"));
+    EXPECT_FALSE(scheduler.same_torrent("https://example.com/file.zip"));
+    for (const auto status : {TransferStatus::Completed, TransferStatus::Failed})
+    {
+        transfer.status = status;
+        repo.save(transfer);
+        EXPECT_FALSE(scheduler.same_torrent(again));
+    }
 }
 
 TEST(TransferScheduler, DispatchesYoutubeToYouTubeEngine)

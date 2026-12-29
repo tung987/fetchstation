@@ -8,6 +8,7 @@
 #include <fstream>
 
 #include "infrastructure/web/templates.hpp"
+#include "infrastructure/web/dashboard_controller.hpp"
 #include "infrastructure/web/make_torrent_controller.hpp"
 #include <libtorrent/bdecode.hpp>
 #include <filesystem>
@@ -196,8 +197,8 @@ TEST(TemplateEngine, DashboardTemplateShowsTransfers)
     EXPECT_NE(html.find("t2"), std::string::npos);
     EXPECT_NE(html.find("Running"), std::string::npos);
     EXPECT_NE(html.find("Queued"), std::string::npos);
-    EXPECT_NE(html.find("data-stat=\"active\" data-not-listed=\"0\">1<"), std::string::npos);
-    EXPECT_NE(html.find("data-stat=\"queued\" data-not-listed=\"0\">1<"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"running\">1<"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"queued\">1<"), std::string::npos);
     EXPECT_NE(html.find("/js/sse-client.js"), std::string::npos);
 }
 
@@ -209,38 +210,33 @@ TEST(TemplateEngine, DashboardSaysWhyATransferWaits)
     EXPECT_EQ(html.find("wait-reason", html.find("wait-reason") + 1), std::string::npos);
 }
 
-TEST(TemplateEngine, DashboardControlsAndStatusLights)
+TEST(TemplateEngine, DashboardFiltersAndFreeSpace)
 {
     const auto html = TemplateEngine::dashboard_template(
         {"t1", "t2"}, {"source1", "source2"}, {"/downloads", "/downloads"},
-        {"Running", "Finished"});
+        {"Running", "Seeding"}, "", "", "{}", 0, 0, "", {}, {"/dir?path=Films", "/dir"}, "30.0 TB");
 
-    EXPECT_NE(html.find("status-light status-light--running"), std::string::npos);
-    EXPECT_NE(html.find("status-light status-light--finished"), std::string::npos);
-    EXPECT_NE(html.find("title=\"Running\""), std::string::npos);
-    EXPECT_NE(html.find("id=\"toggle-seeding\""), std::string::npos);
-    EXPECT_NE(html.find("Hide seeding"), std::string::npos);
+    EXPECT_NE(html.find("data-status=\"running\" data-folder=\"/dir?path=Films\""), std::string::npos);
+    EXPECT_NE(html.find("data-status=\"seeding\" data-folder=\"/dir\""), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"all\">2<"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"seeding\">1<"), std::string::npos);
+    EXPECT_NE(html.find("data-filter=\"paused\" aria-pressed=\"false\" hidden"), std::string::npos);
+    EXPECT_NE(html.find("<b>30.0 TB</b> free"), std::string::npos);
     EXPECT_NE(html.find("id=\"toggle-auto-refresh\""), std::string::npos);
     EXPECT_NE(html.find("Auto-refresh: On"), std::string::npos);
 }
 
-TEST(StaticAssets, DashboardRefreshAndStatusLightFeatures)
+TEST(StaticAssets, DashboardRefreshAndFilterFeatures)
 {
     tf::infrastructure::web::StaticAssetServer assets;
-    const auto css = assets.serve_css();
     const auto js = assets.serve_sse_client();
 
-    for (const auto* cls : {".status-light", ".status-light--stopped",
-                            ".status-light--red", ".status-light--yellow",
-                            ".status-light--green"})
-        EXPECT_NE(css.find(cls), std::string::npos);
     EXPECT_NE(js.find("stats.num_seeds"), std::string::npos);
-    EXPECT_NE(js.find("updateStatusLight(row"), std::string::npos);
+    EXPECT_NE(js.find("stats.eta_seconds"), std::string::npos);
     EXPECT_NE(js.find("STATUS_AFTER_EVENT[event.type]"), std::string::npos);
     EXPECT_NE(js.find("showWaitReason(transferId, badge, status)"), std::string::npos);
-    EXPECT_NE(js.find("applySeedingVisibility()"), std::string::npos);
-    EXPECT_NE(js.find("['finished', 'seeding']"), std::string::npos);
-    EXPECT_NE(js.find("localStorage.setItem(showSeedingKey"), std::string::npos);
+    EXPECT_NE(js.find("applyTransferFilter()"), std::string::npos);
+    EXPECT_NE(js.find("sessionStorage.setItem(filterKey"), std::string::npos);
     EXPECT_NE(js.find("localStorage.setItem(autoRefreshKey"), std::string::npos);
     EXPECT_NE(js.find("setInterval(() =>"), std::string::npos);
     EXPECT_NE(js.find("}, 10000)"), std::string::npos);
@@ -252,8 +248,8 @@ TEST(TemplateEngine, DashboardTemplateEmptyTransfers)
     std::string html = TemplateEngine::dashboard_template({}, {}, {}, {});
 
     EXPECT_NE(html.find("Transfers"), std::string::npos);
-    EXPECT_NE(html.find("data-stat=\"active\" data-not-listed=\"0\">0<"), std::string::npos);
-    EXPECT_NE(html.find("data-stat=\"queued\" data-not-listed=\"0\">0<"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"running\">0<"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"queued\">0<"), std::string::npos);
     EXPECT_NE(html.find("data-stat=\"completed\" data-not-listed=\"0\">0<"), std::string::npos);
 }
 
@@ -585,6 +581,43 @@ TEST(TemplateEngine, DashboardCountsFinishedTransfersThatItDoesNotList)
     EXPECT_NE(html.find("data-stat=\"completed\" data-not-listed=\"3\">3<"), std::string::npos);
     EXPECT_NE(html.find("data-stat=\"failed\" data-not-listed=\"1\">1<"), std::string::npos);
     EXPECT_NE(html.find("No active transfers"), std::string::npos);
+}
+
+TEST(TemplateEngine, DashboardShowsSeedingTransfers)
+{
+    const auto html = TemplateEngine::dashboard_template({"seed1"}, {"Film"}, {"/downloads"}, {"Seeding"}, "", "", "{}", 2, 0);
+    EXPECT_NE(html.find("status-badge status-seeding\">Seeding<"), std::string::npos);
+    EXPECT_NE(html.find("data-stat=\"completed\" data-not-listed=\"2\">3<"), std::string::npos);
+    EXPECT_EQ(html.find("No active transfers"), std::string::npos);
+}
+
+TEST(DashboardController, LinksToTheFolderOfATransfer)
+{
+    const auto root = std::filesystem::temp_directory_path() / ("fs-folder-link-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(root / "Films" / "A & B");
+    const auto link = &tf::infrastructure::web::DashboardController::folder_link;
+    tf::domain::Transfer transfer;
+    transfer.destination = (root / "Films").string();
+    EXPECT_EQ(link(root, transfer), "/dir?path=Films");
+    transfer.output_path = (root / "Films" / "A & B").string();
+    EXPECT_EQ(link(root, transfer), "/dir?path=Films/A%20%26%20B");
+    transfer.output_path = (root / "Films" / "film.mkv").string();
+    EXPECT_EQ(link(root, transfer), "/dir?path=Films");
+    transfer.output_path.clear();
+    transfer.destination = root.string();
+    EXPECT_EQ(link(root, transfer), "/dir");
+    transfer.destination = "/etc";
+    EXPECT_EQ(link(root, transfer), "/dir");
+    std::filesystem::remove_all(root);
+}
+
+TEST(TemplateEngine, DashboardKeepsLongNamesWhole)
+{
+    std::string name;
+    for (int i = 0; i < 50; ++i) name += "\u5f71";
+    const auto html = TemplateEngine::dashboard_template({"t1"}, {name}, {"/downloads"}, {"Running"});
+    EXPECT_NE(html.find(">" + name + "</a>"), std::string::npos);
+    EXPECT_EQ(SharedControllerBase::display_name("a" + name), "a" + name.substr(0, 54) + "...");  // Cut between characters
 }
 
 TEST(SharedControllerBase, NamesTransfersForPeople)

@@ -22,8 +22,9 @@ public:
     METHOD_LIST_END
 
     TransferDetailController(tf::application::TransferService& transfer_service,
-                             tf::application::UserRepository& user_repo)
-        : transfer_service_(transfer_service), user_repo_(user_repo)
+                             tf::application::UserRepository& user_repo,
+                             tf::application::TransferScheduler* scheduler = nullptr)
+        : transfer_service_(transfer_service), user_repo_(user_repo), scheduler_(scheduler)
     {
     }
 
@@ -60,9 +61,9 @@ public:
         timeline["id"] = transfer->id;
         const std::string html = TemplateEngine::transfer_detail_template(
             transfer->id,
-            SharedControllerBase::display_name(transfer->source),
+            SharedControllerBase::transfer_name(*transfer, scheduler_),
             transfer->destination,
-            SharedControllerBase::status_to_string(transfer->status),
+            scheduler_ && scheduler_->seeding(transfer->id) ? "Seeding" : SharedControllerBase::status_to_string(transfer->status),
             username, csrf_token, created_date.str(), username, transfer->error_message,
             TemplateEngine::render("transfer_timeline", timeline));
         auto response = SharedControllerBase::create_response(html);
@@ -72,6 +73,7 @@ public:
 private:
     tf::application::TransferService& transfer_service_;
     tf::application::UserRepository& user_repo_;
+    tf::application::TransferScheduler* scheduler_;
 };
 
 } // namespace tf::infrastructure::web

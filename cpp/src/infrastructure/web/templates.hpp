@@ -93,9 +93,11 @@ public:
         int finished_completed = 0,  // Finished transfers that are not in the table
         int finished_failed = 0,
         const std::string& page_end = "",
-        const std::vector<std::string>& reasons = {})  // Why transfers wait, if they do
+        const std::vector<std::string>& reasons = {},  // Why transfers wait, if they do
+        const std::vector<std::string>& folders = {},  // Where the Files page shows them
+        const std::string& free_space = "")
     {
-        int active = 0, queued = 0, paused = 0, completed = finished_completed, failed = finished_failed;
+        int active = 0, queued = 0, paused = 0, completed = finished_completed, failed = finished_failed, seeding = 0;
         Json::Value data;
         data["transfers"] = Json::arrayValue;
         for (size_t i = 0; i < transfer_ids.size(); ++i)
@@ -105,10 +107,12 @@ public:
             if (status == "running") ++active;
             else if (status == "queued") ++queued;
             else if (status == "paused") ++paused;
-            else if (status == "completed") ++completed;
+            else if (status == "completed" || status == "seeding") ++completed;
             else if (status == "failed") ++failed;
+            if (status == "seeding") ++seeding;
+            transfer["folder"] = i < folders.size() ? folders[i] : "/dir";
             transfer["id"] = transfer_ids[i];
-            transfer["name"] = sources[i].size() > 60 ? sources[i].substr(0, 57) + "..." : sources[i];
+            transfer["name"] = sources[i];  // The page shortens it to fit
             if (i < reasons.size()) transfer["reason"] = reasons[i];
             data["transfers"].append(transfer);
         }
@@ -117,6 +121,9 @@ public:
         data["paused"] = paused;
         data["completed"] = completed;
         data["failed"] = failed;
+        data["seeding"] = seeding;
+        data["listed"] = static_cast<int>(transfer_ids.size());
+        data["free_space"] = free_space;
         data["finished_completed"] = finished_completed;
         data["finished_failed"] = finished_failed;
         data["has_finished"] = finished_completed + finished_failed > 0;
@@ -214,7 +221,8 @@ private:
         flags["is_running"] = name == "running";
         flags["is_paused"] = name == "paused";
         flags["is_queued"] = name == "queued";
-        flags["can_restart"] = name != "running" && name != "paused" && name != "queued";
+        flags["is_seeding"] = name == "seeding";
+        flags["can_restart"] = name != "seeding" && name != "running" && name != "paused" && name != "queued";
         flags["can_wipe"] = name == "completed" || name == "failed";
         return flags;
     }

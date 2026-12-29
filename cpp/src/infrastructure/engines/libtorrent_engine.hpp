@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -155,6 +156,26 @@ public:
         torrents_.erase(transfer.id);
         limits_.erase(transfer.id);
         delete_state(transfer.id);
+    }
+
+    std::string torrent_id(const tf::domain::Transfer& transfer) override
+    {
+        const auto text = [](const libtorrent::info_hash_t& hashes) {
+            std::ostringstream result;
+            if (hashes.has_v1()) result << hashes.v1;
+            else if (hashes.has_v2()) result << hashes.v2;
+            return result.str();
+        };
+        if (const auto* torrent = find(transfer.id); torrent && torrent->handle.is_valid()) return text(torrent->handle.info_hashes());
+        try
+        {
+            const auto& source = transfer.source;
+            if (source.starts_with("magnet:")) return text(libtorrent::parse_magnet_uri(source).info_hashes);
+            if (!source.starts_with('/')) return {};
+            const auto params = load_file(source);
+            return text(params.ti ? params.ti->info_hashes() : params.info_hashes);
+        }
+        catch (const std::exception&) { return {}; }  // Starting it tells what is wrong
     }
 
     bool remove_data(const tf::domain::Transfer& transfer) override
@@ -397,6 +418,9 @@ private:
 
     static std::string describe(const std::exception& error)
     {
+        const auto* system = dynamic_cast<const boost::system::system_error*>(&error);
+        if (system && system->code() == libtorrent::errors::make_error_code(libtorrent::errors::duplicate_torrent))
+            return "This torrent is already in the transfer list";
         return std::string("Cannot open torrent: ") + error.what();
     }
 
@@ -421,8 +445,24 @@ private:
         params.flags &= ~(libtorrent::torrent_flags::auto_managed | libtorrent::torrent_flags::paused);
         params.flags |= libtorrent::torrent_flags::duplicate_is_error;
         if (paused || torrent.status == Status::Paused) params.flags |= libtorrent::torrent_flags::paused;
+        release_ended(torrent, params.ti ? params.ti->info_hashes() : params.info_hashes);
         torrent.handle = session_->add_torrent(std::move(params));
         apply_limits(torrent);
+    }
+
+    // Ended torrents stay loaded, but must not prevent the same one from being added again.
+    // Their saved state remains, as after a restart.
+    void release_ended(const Torrent& added, const libtorrent::info_hash_t& hashes)
+    {
+        for (auto it = torrents_.begin(); it != torrents_.end(); ++it)
+        {
+            auto& [id, other] = *it;
+            const bool ended = !other.seeding && (other.completed || other.status == Status::Failed);
+            if (&other == &added || !ended || !other.handle.is_valid() || other.handle.info_hashes() != hashes) continue;
+            remove(other, false);
+            torrents_.erase(it);
+            return;
+        }
     }
 
     void apply_limits(Torrent& torrent)

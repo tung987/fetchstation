@@ -22,7 +22,7 @@ public:
     {
         // Use shared controller base response creation function for CSS asset serving
         auto response = SharedControllerBase::create_response(tf::infrastructure::web::StaticAssetServer{}.serve_css());
-        response->addHeader("Content-Type", "text/css");
+        response->setContentTypeString("text/css; charset=utf-8");
         callback(response);
     }
 
@@ -32,7 +32,7 @@ public:
     {
         // Use shared controller base response creation function for SSE client asset serving
         auto response = SharedControllerBase::create_response(tf::infrastructure::web::StaticAssetServer{}.serve_sse_client());
-        response->addHeader("Content-Type", "application/javascript");
+        response->setContentTypeString("application/javascript; charset=utf-8");
         callback(response);
     }
 };

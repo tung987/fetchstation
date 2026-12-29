@@ -534,11 +534,11 @@ int main(int argc, char* argv[])
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::MessageController>(message_repo, user_repo));
 
     // Register UI controllers
-    auto dashboard_ctrl = std::make_shared<tf::infrastructure::web::DashboardController>(transfer_service, user_repo, &scheduler, &link_repo);
-    auto transfer_detail_ctrl = std::make_shared<tf::infrastructure::web::TransferDetailController>(transfer_service, user_repo);
+    auto dashboard_ctrl = std::make_shared<tf::infrastructure::web::DashboardController>(transfer_service, user_repo, &scheduler, &link_repo, config.download_root);
+    auto transfer_detail_ctrl = std::make_shared<tf::infrastructure::web::TransferDetailController>(transfer_service, user_repo, &scheduler);
     auto event_stream_ctrl = std::make_shared<tf::infrastructure::web::EventStreamController>(event_bus, transfer_repo);
 
-    drogon::app().registerController(std::make_shared<tf::infrastructure::web::HistoryController>(transfer_repo, user_repo));
+    drogon::app().registerController(std::make_shared<tf::infrastructure::web::HistoryController>(transfer_repo, user_repo, &scheduler));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::StatsController>(stats_repo, user_repo, transfer_repo));
     drogon::app().registerController(dashboard_ctrl);
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::DirectoryBrowserController>(config.download_root, user_repo));

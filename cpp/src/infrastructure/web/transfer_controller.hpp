@@ -56,6 +56,7 @@ ADD_METHOD_TO(TransferController::get_transfer_scrape, "/api/transfers/{1}/scrap
     ADD_METHOD_TO(TransferController::delete_transfer_post, "/api/transfers/{1}/delete", drogon::Post);
     ADD_METHOD_TO(TransferController::wipe_transfer, "/api/transfers/{1}/wipe", drogon::Post);
     ADD_METHOD_TO(TransferController::set_file_priority, "/api/transfers/{1}/files/priority", drogon::Post);
+    ADD_METHOD_TO(TransferController::clear_failed, "/api/transfers/history/clear-failed", drogon::Post);
     METHOD_LIST_END
 
     explicit TransferController(tf::application::TransferService& transfer_service,
@@ -466,7 +467,7 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
                 transfer.status == tf::domain::TransferStatus::Failed) continue;
             Json::Value item;
             item["id"] = transfer.id;
-            item["name"] = SharedControllerBase::transfer_name(transfer);
+            item["name"] = SharedControllerBase::transfer_name(transfer, scheduler_);
             item["source"] = transfer.source;
             item["destination"] = transfer.destination;
             item["status"] = SharedControllerBase::status_to_string(transfer.status);
@@ -521,6 +522,11 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
                 "source must be a magnet, http, ftp or eD2k link, or a .torrent or .nzb file in the download folder");
             return;
         }
+        // Asked for from the history: a finished torrent stops seeding to be downloaded again.
+        if (const auto same = fields["again"] == true && scheduler_ ? scheduler_->same_torrent(source) : std::nullopt;
+            same && same->owner_user_id == user_id && same->status == tf::domain::TransferStatus::Completed)
+            scheduler_->cancel(same->id);
+        if (refuse_same_torrent(user_id, source, callback)) return;
         std::string destination = fields["destination"].asString();
         tf::application::TransferSettings settings;
         if (!apply_profile(user_id, fields.get("profile_id", "").asString(), destination, settings))
@@ -945,6 +951,13 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
             out.close();
         }
 
+        if (refuse_same_torrent(user_id, dest_file_path, callback))
+        {
+            std::error_code ignored;
+            std::filesystem::remove(dest_file_path, ignored);
+            return;
+        }
+
         // Create the transfer with the stored file path as source
         auto transfer = transfer_service_.create(user_id, dest_file_path, destination, settings);
         if (!transfer.has_value())
@@ -970,7 +983,47 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
         callback(response);
     }
 
+    // Removes the user's failed transfers from the history. Finished files stay.
+    void clear_failed(const drogon::HttpRequestPtr& request,
+                      std::function<void(const drogon::HttpResponsePtr&)>&& callback)
+    {
+        if (!SharedControllerBase::is_authenticated(request))
+        {
+            respond_error(callback, drogon::k401Unauthorized, "authentication required");
+            return;
+        }
+        const auto user_id = SharedControllerBase::get_user_id(request);
+        int removed = 0;
+        for (const auto& transfer : transfer_service_.list_for_user(user_id))
+        {
+            if (transfer.status != tf::domain::TransferStatus::Failed) continue;
+            // It may have been started again in the meantime
+            const auto current = transfer_service_.find_by_id(transfer.id, user_id);
+            if (!current || current->status != tf::domain::TransferStatus::Failed) continue;
+            if (!transfer_service_.delete_transfer(transfer.id, user_id)) continue;
+            log_action(request, "transfer.deleted", transfer.id);
+            ++removed;
+        }
+        Json::Value body;
+        body["removed"] = removed;
+        callback(SharedControllerBase::create_json_response(body));
+    }
+
 private:
+    bool refuse_same_torrent(const std::string& user_id, const std::string& source,
+                             const std::function<void(const drogon::HttpResponsePtr&)>& callback)
+    {
+        const auto same = scheduler_ ? scheduler_->same_torrent(source) : std::nullopt;
+        if (!same) return false;
+        Json::Value body;
+        body["duplicate"] = true;  // Nothing went wrong, so pages do not show it as an error
+        const bool finished = same->status == tf::domain::TransferStatus::Completed;
+        body["error"] = same->owner_user_id != user_id ? "already added by another user"
+                        : finished ? "already downloaded and still seeding" : "already in the transfer list";
+        callback(SharedControllerBase::create_json_response(body, drogon::k409Conflict));
+        return true;
+    }
+
     static void respond_error(const std::function<void(const drogon::HttpResponsePtr&)>& callback,
                               drogon::HttpStatusCode status, const std::string& message)
     {

@@ -119,7 +119,7 @@ public:
             : std::unordered_map<std::string, tf::domain::TransferStats>{};
 
         auto response = drogon::HttpResponse::newHttpResponse();
-        response->addHeader("Content-Type", "application/rss+xml; charset=utf-8");
+        response->setContentTypeString("application/rss+xml; charset=utf-8");
         response->setBody(render(transfers, stats, origin));
         callback(response);
     }

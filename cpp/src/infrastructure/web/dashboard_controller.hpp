@@ -2,6 +2,7 @@
 
 #include <drogon/HttpController.h>
 #include "shared_controller_base.hpp"
+#include "directory_browser_controller.hpp"
 #include "../persistence/sqlite_link_repository.hpp"
 
 #include "../../application/transfer_service.hpp"
@@ -24,10 +25,29 @@ public:
     DashboardController(tf::application::TransferService& transfer_service,
                         tf::application::UserRepository& user_repo,
                         tf::application::TransferScheduler* scheduler = nullptr,
-                        tf::infrastructure::persistence::SqliteLinkRepository* links = nullptr)
+                        tf::infrastructure::persistence::SqliteLinkRepository* links = nullptr,
+                        std::filesystem::path download_root = {})
         : transfer_service_(transfer_service), user_repo_(user_repo),
-          scheduler_(scheduler), links_(links)
+          scheduler_(scheduler), links_(links), download_root_(std::move(download_root))
     {
+    }
+
+    // The address of the Files page for the folder of a transfer: that of its own
+    // files if it has one, else its destination.
+    static std::string folder_link(const std::filesystem::path& root, const tf::domain::Transfer& transfer)
+    {
+        if (root.empty()) return "/dir";
+        std::error_code error;
+        const std::filesystem::path output = transfer.output_path;
+        const auto folder = !output.empty() && std::filesystem::is_directory(output, error)
+            ? output : std::filesystem::path(transfer.destination);
+        const auto base = std::filesystem::weakly_canonical(std::filesystem::absolute(root), error);
+        if (error) return "/dir";
+        const auto full = std::filesystem::weakly_canonical(base / folder, error);
+        if (error) return "/dir";
+        const auto relative = full.lexically_relative(base);
+        if (relative.empty() || relative == "." || *relative.begin() == "..") return "/dir";
+        return "/dir?path=" + DirectoryBrowserController::encode(relative.string());
     }
 
     void dashboard(
@@ -54,17 +74,35 @@ public:
         std::vector<std::string> destinations;
         std::vector<std::string> statuses;
         std::vector<std::string> reasons;
+        std::vector<std::string> folders;
 
         int completed = 0, failed = 0;  // Listed in the history instead
+        std::vector<const tf::domain::Transfer*> seeding;  // Below the unfinished ones
         for (const auto& transfer : transfers)
         {
-            if (transfer.status == tf::domain::TransferStatus::Completed) { ++completed; continue; }
+            if (transfer.status == tf::domain::TransferStatus::Completed)
+            {
+                if (scheduler_ && scheduler_->seeding(transfer.id)) seeding.push_back(&transfer);
+                else ++completed;
+                continue;
+            }
             if (transfer.status == tf::domain::TransferStatus::Failed) { ++failed; continue; }
             transfer_ids.push_back(transfer.id);
-            sources.push_back(SharedControllerBase::display_name(transfer.source));
+            sources.push_back(SharedControllerBase::transfer_name(transfer, scheduler_));
             destinations.push_back(transfer.destination);
+            folders.push_back(folder_link(download_root_, transfer));
             statuses.push_back(SharedControllerBase::status_to_string(transfer.status));
             reasons.push_back(tf::application::TransferScheduler::waits_for_space(transfer) ? transfer.error_message : "");
+        }
+
+        for (const auto* transfer : seeding)
+        {
+            transfer_ids.push_back(transfer->id);
+            sources.push_back(SharedControllerBase::transfer_name(*transfer, scheduler_));
+            destinations.push_back(transfer->destination);
+            folders.push_back(folder_link(download_root_, *transfer));
+            statuses.push_back("Seeding");
+            reasons.push_back("");
         }
 
         Json::Value stats_json(Json::objectValue);
@@ -80,6 +118,9 @@ public:
                 item["progress"] = s.progress;
                 item["total_bytes"] = Json::Int64(s.total_bytes);
                 item["download_rate"] = s.download_rate;
+                item["upload_rate"] = s.upload_rate;
+                item["state"] = s.state;
+                item["eta_seconds"] = s.eta_seconds;
                 item["num_seeds"] = s.num_seeds;
                 item["num_peers"] = s.num_peers;
                 stats_json[transfer.id] = item;
@@ -106,8 +147,14 @@ public:
             if (!data["links"].empty()) links_html = TemplateEngine::render("dashboard_links", data);
         }
 
+        std::string free_space;
+        if (!download_root_.empty())
+            if (const auto free = tf::application::TransferScheduler::disk_free_space(download_root_))
+                free_space = SharedControllerBase::human_size(static_cast<std::int64_t>(*free));
+
         const std::string html = TemplateEngine::dashboard_template(
-            transfer_ids, sources, destinations, statuses, username, csrf_token, stats_data, completed, failed, links_html, reasons);
+            transfer_ids, sources, destinations, statuses, username, csrf_token, stats_data, completed, failed, links_html, reasons,
+            folders, free_space);
 
         // Use shared controller base response creation function
         auto response = SharedControllerBase::create_response(html);
@@ -119,6 +166,7 @@ private:
     tf::application::UserRepository& user_repo_;
     tf::application::TransferScheduler* scheduler_;
     tf::infrastructure::persistence::SqliteLinkRepository* links_;
+    std::filesystem::path download_root_;
 };
 
 } // namespace tf::infrastructure::web

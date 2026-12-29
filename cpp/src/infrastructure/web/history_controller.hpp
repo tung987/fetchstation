@@ -4,6 +4,7 @@
 #include "directory_browser_controller.hpp"
 #include "shared_controller_base.hpp"
 #include "../../application/transfer_repository.hpp"
+#include "../../application/transfer_scheduler.hpp"
 #include "../../application/user_repository.hpp"
 #include "../../domain/user.hpp"
 
@@ -23,8 +24,9 @@ public:
     METHOD_LIST_END
 
     HistoryController(tf::application::TransferRepository& transfers,
-                      tf::application::UserRepository& users)
-        : transfers_(transfers), users_(users) {}
+                      tf::application::UserRepository& users,
+                      tf::application::TransferScheduler* scheduler = nullptr)
+        : transfers_(transfers), users_(users), scheduler_(scheduler) {}
 
     std::vector<tf::domain::Transfer> history_for(const std::string& user_id)
     {
@@ -106,6 +108,8 @@ public:
             row["status"] = SharedControllerBase::status_to_string(transfer.status);
             row["status_class"] = is_failed ? "failed" : "completed";
             row["is_failed"] = is_failed;
+            row["is_seeding"] = !is_failed && scheduler_ && scheduler_->seeding(transfer.id);
+            row["is_own"] = transfer.owner_user_id == id;  // Only the owner can delete it
             row["error_message"] = transfer.error_message;
             row["size"] = SharedControllerBase::human_size(transfer.total_bytes);
             row["created"] = date(transfer.created_at);
@@ -113,6 +117,12 @@ public:
             row["owner"] = owner ? owner->username : transfer.owner_user_id;
             data["transfers"].append(row);
         }
+
+        // Also those that are not shown, but not those of others
+        const auto all = transfers_.list();
+        data["can_clear"] = std::any_of(all.begin(), all.end(), [&](const auto& transfer) {
+            return transfer.owner_user_id == id && transfer.status == tf::domain::TransferStatus::Failed;
+        });
 
         const auto total = static_cast<int>(transfers.size());
         data["total"] = total;
@@ -164,6 +174,7 @@ private:
 
     tf::application::TransferRepository& transfers_;
     tf::application::UserRepository& users_;
+    tf::application::TransferScheduler* scheduler_;
 };
 
 } // namespace tf::infrastructure::web

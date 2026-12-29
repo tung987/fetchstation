@@ -445,6 +445,91 @@ TEST_F(WebIntegrationTest, CompletedTransferAppearsInHistoryNotDashboard)
     EXPECT_GT(json[0]["completed_at"].asInt64(), 0);
 }
 
+TEST_F(WebIntegrationTest, ClearsOnlyTheUsersFailedTransfers)
+{
+    const auto add = [&](const std::string& owner, tf::domain::TransferStatus status) {
+        static int count = 0;
+        tf::domain::Transfer transfer;
+        transfer.id = "clearfailed" + std::to_string(++count);
+        transfer.owner_user_id = owner;
+        transfer.source = "https://example.com/clear.bin";
+        transfer.destination = "/tmp";
+        transfer.status = status;
+        fixture_->transfer_repo->save(transfer);
+        return transfer.id;
+    };
+    const auto me = fixture_->user_repo->find_by_username("admin")->id;
+    using enum tf::domain::TransferStatus;
+    const auto failed = add(me, Failed), completed = add(me, Completed), paused = add(me, Paused), other = add("someone-else", Failed);
+    EXPECT_NE(http_get("/history", fixture_->session_cookie).body.find("id=\"clear-failed\""), std::string::npos);
+    EXPECT_EQ(http_post("/api/transfers/history/clear-failed", "", "", "").status_code, 401);
+    const auto response = http_post("/api/transfers/history/clear-failed", "", fixture_->session_cookie, fixture_->csrf_token);
+    EXPECT_EQ(response.status_code, 200) << response.body;
+    EXPECT_FALSE(fixture_->transfer_manager->find_by_id(failed));
+    const auto history = http_get("/history", fixture_->session_cookie).body;  // An administrator sees those of others
+    EXPECT_NE(history.find("data-delete=\"" + completed + "\""), std::string::npos);
+    EXPECT_NE(history.find("/transfers/" + other), std::string::npos);
+    EXPECT_EQ(history.find("data-delete=\"" + other + "\""), std::string::npos);
+    for (const auto& id : {completed, paused, other})
+    {
+        EXPECT_TRUE(fixture_->transfer_manager->find_by_id(id));
+        fixture_->transfer_manager->delete_transfer(id);
+    }
+    EXPECT_EQ(http_get("/history", fixture_->session_cookie).body.find("id=\"clear-failed\""), std::string::npos);
+}
+
+// With a second, different type some browsers use the wrong one and ignore the style sheet.
+TEST_F(WebIntegrationTest, SendsOneContentTypeThatFits)
+{
+    for (const auto& [path, type] : std::map<std::string, std::string>{
+             {"/css/style.css", "text/css; charset=utf-8"}, {"/js/sse-client.js", "application/javascript; charset=utf-8"},
+             {"/login", "text/html; charset=utf-8"}, {"/", "text/html; charset=utf-8"}, {"/transfers.rss", "application/rss+xml; charset=utf-8"}})
+    {
+        std::vector<std::string> types;
+        CURL* curl = curl_easy_init();
+        curl_easy_setopt(curl, CURLOPT_URL, ("http://127.0.0.1:18080" + path).c_str());
+        curl_easy_setopt(curl, CURLOPT_COOKIE, ("fs_session=" + fixture_->session_cookie).c_str());
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char*, size_t size, size_t count, void*) -> size_t { return size * count; });
+        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &types);
+        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, +[](char* data, size_t size, size_t count, void* target) -> size_t {
+            std::string line(data, size * count);
+            std::transform(line.begin(), line.end(), line.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (line.starts_with("content-type: "))
+                static_cast<std::vector<std::string>*>(target)->push_back(line.substr(14, line.find_last_not_of("\r\n") - 13));
+            return size * count;
+        });
+        curl_easy_perform(curl);
+        curl_easy_cleanup(curl);
+        EXPECT_EQ(types, std::vector<std::string>{type}) << path;
+    }
+}
+
+TEST_F(WebIntegrationTest, ShowsTheNameInsideAnUploadedTorrent)
+{
+    const auto shown = [&](const std::string& file, const std::string& content) {
+        const auto path = fixture_->upload_directory / file;
+        std::ofstream(path, std::ios::binary) << content;
+        return tf::infrastructure::web::SharedControllerBase::display_name(path.string());
+    };
+    const auto text = [](const std::string& value) { return std::to_string(value.size()) + ":" + value; };
+    const std::string film = "\u751f\u5316\u5371\u673a.Resident.Evil.2026";
+    const auto torrent = [&](const std::string& names) {
+        return "d" + text("announce") + text("http://x/") + text("info") + "d" + text("length") + "i5e" + names +
+               text("piece length") + "i16384e" + text("pieces") + text(std::string(20, 'x')) + "ee";
+    };
+    EXPECT_EQ(shown("qwertyuiopasdfgh.torrent", torrent(text("name") + text(film))), film);
+    EXPECT_EQ(shown("both.torrent", torrent(text("name") + text("\xC9\xFA") + text("name.utf-8") + text(film))), film);
+    EXPECT_EQ(shown("odd.torrent", torrent(text("name") + text("a\xFF\nb"))), "a__b");
+    // Unreadable files keep the file name
+    for (const std::string bad : {"", "d", "x", "d4:info", "d4:infod4:name99:x", "d4:infod4:name", "d1:ai5", "d4:infoi5ee", "99999999999:x"})
+        EXPECT_EQ(shown("bad.torrent", bad), "bad.torrent") << bad, std::filesystem::remove(fixture_->upload_directory / "bad.torrent");
+    EXPECT_EQ(shown("deep.torrent", "d1:a" + std::string(100000, 'l')), "deep.torrent");
+
+    tf::domain::Transfer transfer;
+    transfer.source = (fixture_->upload_directory / "qwertyuiopasdfgh.torrent").string();
+    EXPECT_EQ(tf::infrastructure::web::SharedControllerBase::transfer_name(transfer), film);
+}
+
 TEST_F(WebIntegrationTest, UploadsNzbFilesUnderTheirName)
 {
     const auto upload = [&](const std::string& name) {

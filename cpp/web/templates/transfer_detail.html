@@ -62,6 +62,7 @@
   <button class="btn btn-success" onclick="transferControl('{{id}}','resume')">Start</button>
   <button class="btn btn-warning" onclick="transferControl('{{id}}','dequeue')">DeQueue</button>
   {{/is_queued}}
+  {{#is_seeding}}<button class="btn btn-warning" onclick="stopSeeding('{{id}}')">Stop seeding</button>{{/is_seeding}}
   {{#can_restart}}<button class="btn btn-success" onclick="transferControl('{{id}}','restart')">Restart</button>{{/can_restart}}
   {{#can_wipe}}<button class="btn btn-warning" onclick="transferControl('{{id}}','wipe')">Wipe &amp; Retry</button>{{/can_wipe}}
   <button class="btn btn-danger" onclick="deleteTransfer('{{id}}')">Delete</button>

@@ -248,6 +248,56 @@ TEST_F(TorrentTransfer, PausedTorrentStaysPaused)
     EXPECT_EQ(engine.stats("get")->state, "paused");
 }
 
+TEST_F(TorrentTransfer, SaysThatATorrentWasAddedTwice)
+{
+    LibTorrentEngine engine(bus);
+    engine.start(transfer("get", target.path));
+    engine.start(transfer("again", target.path));
+    ASSERT_EQ(wait_for_end(engine, "again"), TransferStatus::Failed);
+    EXPECT_EQ(engine.error("again"), "This torrent is already in the transfer list");
+    EXPECT_NE(engine.status("get"), TransferStatus::Failed);
+    engine.forget(transfer("again", target.path));  // Leaves the first one alone
+    engine.poll();
+    EXPECT_EQ(engine.status("get"), TransferStatus::Running);
+    EXPECT_EQ(engine.files("get").size(), 1u);
+}
+
+TEST_F(TorrentTransfer, CanBeDownloadedAgainAfterSeeding)
+{
+    LibTorrentEngine engine(bus, state.path);
+    ASSERT_EQ(download(engine), TransferStatus::Completed) << engine.error("get");
+    engine.start(transfer("early", target.path));
+    EXPECT_EQ(wait_for_end(engine, "early"), TransferStatus::Failed);  // Still seeding
+    engine.stop_seeding("get");
+    std::filesystem::remove(target.path / "shared.bin");
+
+    engine.start(transfer("again", target.path));
+    engine.connect_peer("again", "127.0.0.1", seeder.listen_port());
+    poll_until(engine, [&] { seeder.poll(); return engine.status("again") != TransferStatus::Running; });
+    EXPECT_EQ(engine.status("again"), TransferStatus::Completed) << engine.error("again");
+    EXPECT_TRUE(read_file(target.path / "shared.bin") == content);
+    EXPECT_EQ(engine.files("get").size(), 1u);  // The first one is still known
+}
+
+TEST_F(TorrentTransfer, KnowsLinksAndFilesOfTheSameTorrent)
+{
+    LibTorrentEngine engine(bus);
+    auto item = transfer("", target.path);
+    const auto id = engine.torrent_id(item);
+    EXPECT_EQ(id.size(), 40u);
+    engine.start(transfer("get", target.path));
+    EXPECT_EQ(engine.torrent_id(transfer("get", target.path)), id);
+    item.source = "magnet:?xt=urn:btih:" + id + "&dn=Other%20name";
+    EXPECT_EQ(engine.torrent_id(item), id);
+    item.source = "magnet:?xt=urn:btih:" + std::string(40, '1');
+    EXPECT_NE(engine.torrent_id(item), id);
+    for (const auto* unknown : {"https://example.com/a.torrent", "/nonexistent/a.torrent", "magnet:?dn=x"})
+    {
+        item.source = unknown;
+        EXPECT_EQ(engine.torrent_id(item), "") << unknown;
+    }
+}
+
 TEST_F(TorrentTransfer, RemovesOnlyItsOwnData)
 {
     std::ofstream(target.path / "other.txt") << "keep";

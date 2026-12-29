@@ -2,6 +2,76 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.5.0
+
+### Changed
+
+- Every transfer in the list starts with the time that is left, or says that it is ready,
+  paused or waiting. Its progress bar is wide, and its size, speed and peers are below it.
+- Each transfer has one main button, **Pause**, **Resume**, **Start**, **Restart** or
+  **Open folder**. The other actions are in the **⋯** menu next to it.
+- Deleting asks with buttons, **Keep files** or **Delete files too**. There is nothing to type.
+- Filters for downloading, queued, paused and seeding transfers replace the five boxes and
+  **Hide seeding**. The top of the page shows the total speeds and the free disk space.
+- On a phone the whole list fits the screen, without scrolling sideways.
+- **Sort by** replaces the column headings.
+
+## 2.4.5
+
+### Fixed
+
+- Long names in the transfer list are shown on up to three lines. They were cut too early,
+  and in the middle of a character, which showed a ◆ with a question mark in Chinese names.
+
+## 2.4.4
+
+### Added
+
+- Torrents that are seeding are shown under **Transfers**, with their upload speed and a
+  **Stop seeding** button, and are marked in the history.
+- Every transfer in the history has a **Delete** button, which keeps the downloaded files
+  or deletes them too. **Download again** asks first.
+
+### Fixed
+
+- **Download again** works for torrents that are still seeding or that stopped seeding.
+- The list says when files are being checked, as the progress is then that of the check.
+- Adding a torrent again is no longer shown as an error: the page says how many were added
+  and how many were already there. Finished torrents that are still seeding are named as such.
+
+## 2.4.3
+
+### Added
+
+- **Clear failed** in the history removes all failed transfers at once. Finished files stay.
+
+### Changed
+
+- A torrent that is already in the list is refused at once with a message, also when it
+  comes from a magnet link, instead of being added and then failing.
+
+## 2.4.2
+
+### Added
+
+- Several magnet links, URLs or eD2k links can be added at once, one per line. Links that
+  cannot be added stay in the box with the reason.
+
+### Fixed
+
+- Uploaded torrents show their real name instead of random letters, also those that are
+  already in the list. Torrents from links show it once it is known.
+- Uploaded torrent and NZB files appear in the list, with their progress, without
+  reloading the page by hand.
+- Adding a torrent twice says that it is already in the list.
+
+## 2.4.1
+
+### Fixed
+
+- Pages without colours and layout in some browsers: the style sheet, the script and
+  the pages were sent with two content types.
+
 ## 2.4.0
 
 ### Added

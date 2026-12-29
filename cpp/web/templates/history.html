@@ -12,6 +12,7 @@
       <button type="button" data-show="failed" aria-pressed="false">Failed <small>{{failed_count}}</small></button>
     </div>
     <span class="list-summary">{{#is_limited}}Latest {{/is_limited}}{{total}} {{#one_transfer}}transfer{{/one_transfer}}{{^one_transfer}}transfers{{/one_transfer}}, {{total_size}}</span>
+    {{#can_clear}}<button type="button" class="btn btn-sm btn-danger-outline" id="clear-failed">Clear failed</button>{{/can_clear}}
   </header>
   <table class="list-table history-table">
     <thead><tr>
@@ -32,11 +33,11 @@
             </span>
           </div>
         </td>
-        <td class="state"><span class="status-badge status-{{status_class}}">{{status}}</span></td>
+        <td class="state"><span class="status-badge status-{{status_class}}">{{status}}</span>{{#is_seeding}} <a href="/" class="status-badge status-seeding" title="Stop it on the Transfers page">Seeding</a>{{/is_seeding}}</td>
         <td class="number">{{size}}</td>
         <td class="when" title="Added {{created}}">{{completed}}</td>
         {{#is_admin}}<td class="owner">{{owner}}</td>{{/is_admin}}
-        <td class="item-buttons"><button type="button" class="btn btn-sm" data-source="{{source}}" data-destination="{{destination}}" title="Adds this transfer again, to {{destination}}">{{#is_failed}}Try again{{/is_failed}}{{^is_failed}}Download again{{/is_failed}}</button></td>
+        <td class="item-buttons"><button type="button" class="btn btn-sm" data-source="{{source}}" data-destination="{{destination}}" title="Adds this transfer again, to {{destination}}">{{#is_failed}}Try again{{/is_failed}}{{^is_failed}}Download again{{/is_failed}}</button>{{#is_own}} <button type="button" class="btn btn-sm btn-danger-outline" data-delete="{{id}}" data-name="{{name}}"{{^is_failed}} data-finished{{/is_failed}}>Delete</button>{{/is_own}}</td>
       </tr>
     {{/transfers}}
     </tbody>
@@ -44,9 +45,20 @@
   <p class="empty-state" id="history-empty"{{#total}} hidden{{/total}}>No finished transfers yet.</p>
 </section>
 
+<dialog id="delete-dialog" class="delete-dialog" aria-labelledby="delete-title">
+  <h2 id="delete-title">Delete from history?</h2>
+  <p id="delete-name"></p>
+  <p id="delete-note" class="delete-note"></p>
+  <div class="delete-buttons">
+    <button type="button" class="btn" value="cancel">Cancel</button>
+    <button type="button" class="btn btn-danger-outline" value="files">Delete files too</button>
+    <button type="button" class="btn btn-primary" value="keep">Remove from history</button>
+  </div>
+</dialog>
+
 <style>
 .segmented small{margin-left:4px;font-size:.75rem;font-weight:400;color:var(--tf-text-muted)}
-.history-table .item-buttons{width:150px}
+.history-table .item-buttons{width:225px}
 .history-table .state{width:120px}
 .history-table .number{width:100px}
 .history-table .when{width:190px}
@@ -55,7 +67,8 @@
 @media(max-width:1000px){.history-table .owner{display:none}}
 @media(max-width:768px){
   .history-table .state,.history-table thead{display:none}
-  .history-table .item-buttons{width:126px}
+  .history-table .item-buttons{width:126px;white-space:normal}
+  .history-table .item-buttons .btn{width:100%;margin-bottom:4px}
 }
 </style>
 <script>
@@ -78,15 +91,66 @@ document.querySelectorAll('[data-show]').forEach(button => button.addEventListen
   update();
 }));
 
+// Failed transfers have no files of their own to offer: a repeated torrent names those of the first.
+const dialog = document.getElementById('delete-dialog');
+let chosen = null;
+document.getElementById('history-rows').addEventListener('click', event => {
+  chosen = event.target.closest('[data-delete]');
+  if (!chosen) return;
+  const finished = 'finished' in chosen.dataset;
+  document.getElementById('delete-name').textContent = chosen.dataset.name;
+  document.getElementById('delete-note').textContent = finished
+    ? 'Removing it from the history keeps the downloaded files, and stops seeding.' : 'Finished files are not deleted.';
+  dialog.querySelector('[value="files"]').hidden = !finished;
+  dialog.showModal();
+});
+dialog.addEventListener('click', async event => {
+  const choice = event.target.closest('button')?.value;
+  if (!choice) return;
+  dialog.close();
+  if (choice === 'cancel') return;
+  if (choice === 'files' && !confirm('Permanently delete the downloaded files?')) return;
+  const button = chosen;
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/transfers/${encodeURIComponent(button.dataset.delete)}/delete?keep_data=${choice === 'keep'}`, {
+      method: 'POST', headers: {'X-FS-CSRF': document.querySelector('meta[name="csrf-token"]')?.content || ''}
+    });
+    if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || 'the server refused');
+    location.reload();
+  } catch (error) {
+    showToast('Could not delete it: ' + error.message, 'error');
+    button.disabled = false;
+  }
+});
+
+document.getElementById('clear-failed')?.addEventListener('click', async event => {
+  if (!confirm('Remove all your failed transfers from the history? Finished files are not deleted.')) return;
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/transfers/history/clear-failed', {
+      method: 'POST', headers: {'X-FS-CSRF': document.querySelector('meta[name="csrf-token"]')?.content || ''}
+    });
+    if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || 'the server refused');
+    location.reload();
+  } catch (error) {
+    showToast('Could not clear the history: ' + error.message, 'error');
+    button.disabled = false;
+  }
+});
+
 document.getElementById('history-rows').addEventListener('click', async event => {
   const button = event.target.closest('[data-source]');
   if (!button) return;
+  const again = button.textContent.trim() === 'Download again';
+  if (again && !confirm('Download this again to ' + button.dataset.destination + '? Files that are still there and complete are only checked.')) return;
   button.disabled = true;
   try {
     const response = await fetch('/api/transfers', {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-FS-CSRF': document.querySelector('meta[name="csrf-token"]')?.content || ''},
-      body: JSON.stringify({source: button.dataset.source, destination: button.dataset.destination})
+      body: JSON.stringify({source: button.dataset.source, destination: button.dataset.destination, again: true})
     });
     if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || 'the server refused');
     location.href = '/';

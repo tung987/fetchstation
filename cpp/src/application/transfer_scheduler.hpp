@@ -73,6 +73,22 @@ public:
 
     // Free bytes on the disk that holds a path, or nullopt if unknown.
     using FreeSpace = std::function<std::optional<std::uint64_t>(const std::filesystem::path&)>;
+    static std::optional<std::uint64_t> disk_free_space(const std::filesystem::path& path)
+    {
+        // The folder of a new transfer may not exist yet.
+        std::error_code error;
+        for (auto folder = std::filesystem::absolute(path, error); !error; folder = folder.parent_path())
+        {
+            if (std::filesystem::exists(folder, error) && !error)
+            {
+                const auto space = std::filesystem::space(folder, error);
+                return error ? std::nullopt : std::optional<std::uint64_t>(space.available);
+            }
+            if (folder == folder.parent_path()) break;
+        }
+        return std::nullopt;
+    }
+
     void configure_free_space(FreeSpace probe) { free_space_ = std::move(probe); }
 
     // How many bytes a user may store, or zero for no limit, and how many the
@@ -100,6 +116,31 @@ public:
         const auto files = bittorrent_engine_->files(transfer.id);
         if (files.empty()) return {};
         return (std::filesystem::path(transfer.destination) / *std::filesystem::path(files.front().name).begin()).string();
+    }
+
+    // The unfinished or still seeding transfer of the same torrent, which cannot be loaded twice.
+    std::optional<tf::domain::Transfer> same_torrent(const std::string& source)
+    {
+        std::lock_guard lock(mutex_);
+        if (!bittorrent_engine_ || engine_for(source) != bittorrent_engine_) return std::nullopt;
+        tf::domain::Transfer wanted;
+        wanted.source = source;
+        const auto id = bittorrent_engine_->torrent_id(wanted);
+        if (id.empty()) return std::nullopt;
+        for (const auto& transfer : transfer_manager_.list())
+        {
+            const bool ended = transfer.status == Status::Completed || transfer.status == Status::Failed;
+            if ((!ended || active_transfers_.contains(transfer.id)) && engine_for(transfer.source) == bittorrent_engine_ &&
+                bittorrent_engine_->torrent_id(transfer) == id)
+                return transfer;
+        }
+        return std::nullopt;
+    }
+
+    bool seeding(const std::string& id)
+    {
+        std::lock_guard lock(mutex_);
+        return is_seeding(id);
     }
 
     // Finished and unfinished downloads of a user, in bytes.
@@ -499,22 +540,6 @@ private:
     static constexpr const char* kNoSpace = "Not enough free disk space";
     static constexpr const char* kCancelled = "Cancelled";
     static constexpr const char* kNoStorage = "Storage limit";
-
-    static std::optional<std::uint64_t> disk_free_space(const std::filesystem::path& path)
-    {
-        // The folder of a new transfer may not exist yet.
-        std::error_code error;
-        for (auto folder = std::filesystem::absolute(path, error); !error; folder = folder.parent_path())
-        {
-            if (std::filesystem::exists(folder, error) && !error)
-            {
-                const auto space = std::filesystem::space(folder, error);
-                return error ? std::nullopt : std::optional<std::uint64_t>(space.available);
-            }
-            if (folder == folder.parent_path()) break;
-        }
-        return std::nullopt;
-    }
 
     // To continue takes a little more space than to stop, so that transfers do
     // not stop and start all the time.

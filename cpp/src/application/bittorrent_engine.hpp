@@ -44,6 +44,10 @@ public:
     virtual std::vector<TorrentPeer> hosts(const std::string&) { return {}; }
     virtual TorrentScrape scrape(const std::string&) { return {}; }
 
+    // The same for every link to and file of one torrent. Empty while it is unknown,
+    // such as for a web link that was not fetched yet.
+    virtual std::string torrent_id(const tf::domain::Transfer&) { return {}; }
+
     // A completed torrent keeps its session entry while it is seeding.
     virtual bool seeding(const std::string&) { return false; }
     virtual void stop_seeding(const std::string&) {}
