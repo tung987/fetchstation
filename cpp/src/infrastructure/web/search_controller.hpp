@@ -92,6 +92,10 @@ public:
                 auto found = engine->search((*body)["query"].asString());
                 results.insert(results.end(), found.begin(), found.end());
             }
+            catch (const tf::application::SearchProblem& problem)
+            {
+                failures.append(engine->name() + " (" + problem.what() + ")");
+            }
             catch (const std::exception&)
             {
                 failures.append(engine->name());
@@ -201,7 +205,7 @@ private:
             for (const auto& engine : engines_)
                 if (engine->name() == wanted)
                 {
-                    available.push_back(engine.get());
+                    if (engine->ready()) available.push_back(engine.get());
                     break;
                 }
         };

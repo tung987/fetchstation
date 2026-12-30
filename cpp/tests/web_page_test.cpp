@@ -468,16 +468,19 @@ TEST(TemplateEngine, TorrentUploadSupportsMultipleFiles)
 
 TEST(TemplateEngine, MetadataDownloadOnlyForBitTorrentSources)
 {
-    for (const auto& source : {"magnet:?xt=urn:btih:abc", "/tmp/example.torrent"})
+    // The page shows a readable name, so the link itself decides.
+    for (const std::string link : {"magnet:?xt=urn:btih:abc", "/tmp/example.torrent"})
     {
         const auto html = TemplateEngine::transfer_detail_template(
-            "torrent-1", source, "/downloads", "Queued");
-        EXPECT_NE(html.find("/api/transfers/torrent-1/metadata"), std::string::npos);
-        EXPECT_NE(html.find("Download Metadata"), std::string::npos);
+            "torrent-1", "Example", "/downloads", "Queued", "", "", "", "", "", "", link);
+        EXPECT_NE(html.find("data-torrent"), std::string::npos) << "its files have priorities";
+        // Only an uploaded file can be given back.
+        EXPECT_EQ(html.find("/api/transfers/torrent-1/metadata") != std::string::npos, link.starts_with("/")) << link;
     }
     const auto html = TemplateEngine::transfer_detail_template(
         "http-1", "https://example.org/file.zip", "/downloads", "Queued");
-    EXPECT_EQ(html.find("Download Metadata"), std::string::npos);
+    EXPECT_EQ(html.find("/metadata"), std::string::npos);
+    EXPECT_EQ(html.find("data-torrent"), std::string::npos);
 }
 
 TEST(StaticAssets, TorrentUploadProcessesEachFileSeparately)

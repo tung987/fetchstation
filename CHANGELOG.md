@@ -2,6 +2,23 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.10.0
+
+### Added
+
+- Torrent search on TorrentClaw, with magnet links. It needs a free API key, which an administrator
+  enters under Settings, Search engines. Without a key it is not offered on the Search page.
+
+### Changed
+
+- The Files and Checksums tabs of a transfer look and work like the Files page: file icons, a download
+  button and a menu for the other actions. Checksums no longer run off the page.
+- The Search page says why a site gave no results if the key was not accepted or there were too many searches.
+
+### Fixed
+
+- The page of a torrent offers its .torrent file again, if one was uploaded. File priorities show for torrents only.
+
 ## 2.9.2
 
 ### Changed

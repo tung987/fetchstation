@@ -937,6 +937,19 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
 .icon-button { display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: var(--tf-radius-md); background: none; cursor: pointer; vertical-align: middle; }
 .icon-button:hover { background: var(--tf-bg-surface); box-shadow: inset 0 0 0 1px var(--tf-border-strong); }
 .icon-button:hover .icon { color: var(--tf-text); }
+.file-menu{position:fixed;inset:auto;margin:0;min-width:160px;padding:var(--tf-space-1);background:var(--tf-bg-raised);color:var(--tf-text);border:1px solid var(--tf-border-strong);border-radius:var(--tf-radius-md);box-shadow:var(--tf-shadow-lg);text-align:left}
+.file-menu :is(a,.menu-item){display:block;width:100%;padding:var(--tf-space-2) var(--tf-space-3);border:0;border-radius:6px;background:none;color:inherit;font:inherit;font-size:.875rem;text-align:left;cursor:pointer}
+.file-menu :is(a,.menu-item):is(:hover,:focus-visible){background:var(--tf-bg-hover)}
+.file-menu .danger{color:var(--tf-danger-ink)}
+.file-panel { margin-inline: calc(-1 * var(--tf-space-3)); }
+.file-panel .priority { width: 130px; }
+.file-panel select { width: auto; min-height: 32px; margin: 0; padding-top: .2rem; padding-bottom: .2rem; font-size: .8125rem; }
+.file-panel .item-name span { font-weight: 600; }
+.file-menu .menu-item { min-height: 0; }
+.checksum { display: grid; grid-template-columns: 56px minmax(0,1fr) auto; align-items: center; margin: 0; font-size: .8125rem; }
+.checksum dt { color: var(--tf-text-muted); }
+.checksum dd { margin: 0; }
+.checksum code { overflow-wrap: anywhere; }
 @media (max-width:768px) {
   .page-header input.list-filter[type="search"] { width: 100%; }
   .list-card>header { padding: var(--tf-space-3) var(--tf-space-4); }
@@ -945,6 +958,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
   .list-table :is(th,td):last-child { padding-right: var(--tf-space-2); }
   .item-name .narrow { display: block; }
   .item-buttons { width: 88px; }
+  .file-panel .priority { width: 90px; }
   .icon-button { width: 40px; height: 40px; }
 }
 } /* end @layer tf-base */

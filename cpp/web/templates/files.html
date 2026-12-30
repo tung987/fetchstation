@@ -169,10 +169,6 @@
 .list-card li+li::before{content:"/";margin:0 var(--tf-space-2);font-weight:400;color:var(--tf-text-muted)}
 .list-card li:last-child a{color:var(--tf-text)}
 .list-table .up td{height:44px}
-.file-menu{position:fixed;inset:auto;margin:0;min-width:160px;padding:var(--tf-space-1);background:var(--tf-bg-raised);color:var(--tf-text);border:1px solid var(--tf-border-strong);border-radius:var(--tf-radius-md);box-shadow:var(--tf-shadow-lg);text-align:left}
-.file-menu :is(a,.menu-item){display:block;width:100%;padding:var(--tf-space-2) var(--tf-space-3);border:0;border-radius:6px;background:none;color:inherit;font:inherit;font-size:.875rem;text-align:left;cursor:pointer}
-.file-menu :is(a,.menu-item):is(:hover,:focus-visible){background:var(--tf-bg-hover)}
-.file-menu .danger{color:var(--tf-danger-ink)}
 .files-note{margin-top:var(--tf-space-3);font-size:.8125rem;color:var(--tf-text-muted)}
 .check-dialog{width:min(560px,calc(100vw - 32px));padding:var(--tf-space-5);background:var(--tf-bg-surface);color:var(--tf-text);border:1px solid var(--tf-border);border-radius:var(--tf-radius-lg);box-shadow:var(--tf-shadow-lg)}
 .check-dialog::backdrop{background:var(--tf-overlay)}
@@ -252,19 +248,8 @@ $('file-filter').addEventListener('input', event => {
   $('files-empty').textContent = rows.length ? 'No names match.' : 'This folder is empty.';
 });
 
-// The menu opens under its button, or above it where there is no room.
-$('files').addEventListener('click', event => {
-  const button = event.target.closest('[data-menu]');
-  if (!button) return;
-  const menu = button.nextElementSibling, box = button.getBoundingClientRect();
-  menu.showPopover();
-  menu.style.left = Math.max(8, box.right - menu.offsetWidth) + 'px';
-  menu.style.top = (box.bottom + menu.offsetHeight + 8 < innerHeight ? box.bottom + 4 : Math.max(8, box.top - menu.offsetHeight - 4)) + 'px';
-  menu.querySelector('a, button').focus({focusVisible: event.detail === 0});
-});
+// sse-client.js opens the menus.
 const closeMenu = () => document.querySelector('.file-menu:popover-open')?.hidePopover();
-addEventListener('scroll', closeMenu, {passive: true});
-addEventListener('resize', closeMenu);
 
 // ---- Change files: rename, move, new folder and delete. The paths are relative to Downloads.
 const here = {{json here}};

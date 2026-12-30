@@ -5,6 +5,7 @@
 #include <json/json.h>
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -15,10 +16,12 @@ namespace tf::infrastructure::engines
 class ApiTorrentSearchEngine : public tf::application::TorrentSearchEngine
 {
 public:
-    ApiTorrentSearchEngine(std::string name, std::string endpoint)
-        : name_(std::move(name)), endpoint_(std::move(endpoint)) {}
+    // `key` gives the API key of sites that need one.
+    ApiTorrentSearchEngine(std::string name, std::string endpoint, std::function<std::string()> key = {})
+        : name_(std::move(name)), endpoint_(std::move(endpoint)), key_(std::move(key)) {}
 
     std::string name() const override { return name_; }
+    bool ready() const override { return !key_ || !key_().empty(); }
 
     static std::vector<tf::application::SearchResult> parse(
         const std::string& engine, const std::string& body)
@@ -38,6 +41,13 @@ public:
         }
         if (!entries->isArray())
             throw std::runtime_error("Unexpected torrent search response");
+
+        // TorrentClaw lists titles, each with its torrents.
+        Json::Value nested(Json::arrayValue);
+        for (const auto& entry : *entries)
+            if (entry.isObject() && entry["torrents"].isArray())
+                for (const auto& torrent : entry["torrents"]) nested.append(torrent);
+        if (!nested.empty()) entries = &nested;
 
         std::vector<tf::application::SearchResult> results;
         for (const auto& entry : *entries)
@@ -60,19 +70,24 @@ public:
             tf::application::SearchResult result;
             result.name = text("name");
             if (result.name.empty()) result.name = text("title");
+            if (result.name.empty()) result.name = text("rawTitle");
             result.magnet_or_download_url = text("magnet");
             if (result.magnet_or_download_url.empty())
                 result.magnet_or_download_url = text("magnet_or_download_url");
+            if (result.magnet_or_download_url.empty())
+                result.magnet_or_download_url = text("magnetUrl");
             if (result.magnet_or_download_url.empty())
                 result.magnet_or_download_url = text("download");
             if (result.magnet_or_download_url.empty())
             {
                 auto hash = text("info_hash");
                 if (hash.empty()) hash = text("infohash");
+                if (hash.empty()) hash = text("infoHash");
                 if (hash.find_first_not_of('0') != std::string::npos)  // Zeros mean "no results"
                     result.magnet_or_download_url = magnet(hash, result.name);
             }
-            result.size = std::max<int64_t>(0, entry.isMember("size_bytes") ? number("size_bytes") : number("size"));
+            result.size = std::max<int64_t>(0, entry.isMember("size_bytes") ? number("size_bytes") :
+                entry.isMember("sizeBytes") ? number("sizeBytes") : number("size"));
             result.seeds = static_cast<int>(std::clamp<int64_t>(
                 entry.isMember("seeders") ? number("seeders") : number("seeds"), 0, INT32_MAX));
             result.peers = static_cast<int>(std::clamp<int64_t>(
@@ -81,11 +96,16 @@ public:
             if (!result.name.empty() && !result.magnet_or_download_url.empty())
                 results.push_back(std::move(result));
         }
+        // It leaves out the links, without an error, if it does not know the key.
+        if (!nested.empty() && results.empty())
+            throw tf::application::SearchProblem("the API key was not accepted");
         return results;
     }
 
     std::vector<tf::application::SearchResult> search(const std::string& query) override
     {
+        const auto key = key_ ? key_() : std::string();
+        if (!ready()) throw tf::application::SearchProblem("needs an API key");
         CURL* curl = curl_easy_init();
         if (!curl) throw std::runtime_error("Cannot initialize HTTP client");
         char* encoded = curl_easy_escape(curl, query.c_str(), static_cast<int>(query.size()));
@@ -114,10 +134,18 @@ public:
         curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+        // curl does not pass this header on to another site.
+        curl_slist* headers = key.empty() ? nullptr : curl_slist_append(nullptr, ("Authorization: Bearer " + key).c_str());
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
         const auto status = curl_easy_perform(curl);
         long http_status = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_status);
         curl_easy_cleanup(curl);
+        curl_slist_free_all(headers);
+        if (status == CURLE_OK && !key.empty() && (http_status == 401 || http_status == 403))
+            throw tf::application::SearchProblem("the API key was not accepted");
+        if (status == CURLE_OK && http_status == 429)
+            throw tf::application::SearchProblem("too many searches, try again in a minute");
         if (status != CURLE_OK || http_status != 200)
             throw std::runtime_error("Torrent search provider unavailable");
         return parse(name_, body);
@@ -147,10 +175,11 @@ private:
 
     std::string name_;
     std::string endpoint_;
+    std::function<std::string()> key_;
 };
 
 inline std::vector<std::unique_ptr<tf::application::TorrentSearchEngine>>
-default_torrent_search_engines()
+default_torrent_search_engines(std::function<std::string()> torrentclaw_key = {})
 {
     std::vector<std::unique_ptr<tf::application::TorrentSearchEngine>> engines;
     engines.push_back(std::make_unique<ApiTorrentSearchEngine>(
@@ -159,6 +188,9 @@ default_torrent_search_engines()
         "Torrents-CSV", "https://torrents-csv.com/service/search?size=50&q="));
     engines.push_back(std::make_unique<ApiTorrentSearchEngine>(
         "BitSearch", "https://bitsearch.eu/api/v1/search?q="));
+    engines.push_back(std::make_unique<ApiTorrentSearchEngine>(
+        "TorrentClaw", "https://torrentclaw.com/api/v1/search?availability=available&limit=20&q=",
+        torrentclaw_key ? std::move(torrentclaw_key) : [] { return std::string(); }));
     return engines;
 }
 

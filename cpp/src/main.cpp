@@ -538,7 +538,8 @@ int main(int argc, char* argv[])
         transfer_service, config.download_root, config.upload_dir));
     drogon::app().registerController(
         std::make_shared<tf::infrastructure::web::SearchController>(
-            tf::infrastructure::engines::default_torrent_search_engines(),
+            tf::infrastructure::engines::default_torrent_search_engines(
+                [&admin_settings] { return admin_settings.get("search")["torrentclaw_key"].asString(); }),
             transfer_service, user_repo, &admin_settings));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::MessageController>(message_repo, user_repo));
 

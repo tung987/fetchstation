@@ -40,7 +40,7 @@
 <script>
 (function () {
 const COLUMNS = {name: 'Name', size: 'Size', progress: 'Progress', speed: 'Speed', peers: 'Seeds and peers', status: 'Status', actions: 'Actions'};
-const ENGINES = ['The Pirate Bay', 'Torrents-CSV', 'BitSearch'];
+const ENGINES = ['The Pirate Bay', 'Torrents-CSV', 'BitSearch', 'TorrentClaw'];
 // type: how a value is edited; anything else follows from the value itself.
 const SECTIONS = {
   server: {icon: '🖥️', title: 'Server', text: 'Folders and limits for the whole server.', fields: {
@@ -125,7 +125,8 @@ const SECTIONS = {
     enable_home_dirs: {label: 'A folder for each user', help: 'Downloads go to a folder named after the user.'},
     watch_dir_paths: {label: 'Watched folders', help: 'New .torrent and .nzb files in them start by themselves. One folder per line.'}}},
   search: {icon: '🔎', title: 'Search engines', text: 'Sites used by the Search page, in this order.', fields: {
-    enabled_engines: {label: 'Engines', type: 'engines'}, engine_order: {type: 'hidden'}}},
+    enabled_engines: {label: 'Engines', type: 'engines'}, engine_order: {type: 'hidden'},
+    torrentclaw_key: {label: 'TorrentClaw API key', type: 'password', help: 'TorrentClaw gives magnet links only with a key. Get a free one at torrentclaw.com/register. Without it, TorrentClaw is not offered on the Search page.'}}},
   stats: {icon: '📈', title: 'Statistics', text: 'The record of how much is transferred.', fields: {
     stats_enabled: {label: 'Record statistics'},
     stats_retention_days: {label: 'Keep for', unit: 'days', min: 1},

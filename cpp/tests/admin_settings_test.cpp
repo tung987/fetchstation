@@ -118,7 +118,7 @@ TEST(AdminSettings, RefusesValuesThatCannotWork)
     EXPECT_FALSE(accepts("ed2k", "ed2k_upload_slots", 0));
     EXPECT_FALSE(accepts("ed2k", "ed2k_nodes_url", "file:///etc/passwd"));
     EXPECT_FALSE(settings.get("ed2k")["ed2k_share"].asBool()) << "sharing must be a choice";
-    for (const auto* key : {"whatsapp_token", "discord_url", "usenet_password"}) EXPECT_TRUE(application::AdminSettings::is_secret(key)) << key;
+    for (const auto* key : {"whatsapp_token", "discord_url", "usenet_password", "torrentclaw_key"}) EXPECT_TRUE(application::AdminSettings::is_secret(key)) << key;
 }
 
 TEST(AdminSettingsTemplate, ContainsAllSettingsTabsAndSaveControls)
@@ -198,7 +198,7 @@ TEST(AdminSettings, SearchEngineConfigurationPersists)
     infrastructure::persistence::SqliteAdminSettingsRepository repository(database);
     application::AdminSettings settings(repository, infrastructure::AppConfig{});
 
-    ASSERT_EQ(settings.get("search")["enabled_engines"].size(), 3u);
+    ASSERT_EQ(settings.get("search")["enabled_engines"].size(), 4u);
     Json::Value changes;
     changes["enabled_engines"] = Json::arrayValue;
     changes["enabled_engines"].append("The Pirate Bay");
@@ -211,7 +211,7 @@ TEST(AdminSettings, SearchEngineConfigurationPersists)
     EXPECT_EQ(restarted.get("search")["engine_order"][0].asString(),
               "The Pirate Bay");
     restarted.reset("search");
-    EXPECT_EQ(restarted.get("search")["enabled_engines"].size(), 3u);
+    EXPECT_EQ(restarted.get("search")["enabled_engines"].size(), 4u);
 }
 
 
@@ -230,6 +230,42 @@ TEST(TorrentSearchParser, ParsesPirateBayResultsAndMagnetLinks)
     EXPECT_TRUE(results[0].magnet_or_download_url.starts_with(
         "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu%20Linux&tr=udp%3A%2F%2F"))
         << results[0].magnet_or_download_url;
+}
+
+TEST(TorrentSearchParser, ReadsTheTorrentsOfEachTitle)
+{
+    // As TorrentClaw answers: titles, each with a list of torrents
+    const std::string hash = "0123456789abcdef0123456789abcdef01234567";
+    const auto results = infrastructure::engines::ApiTorrentSearchEngine::parse("TorrentClaw",
+        R"({"total":2,"results":[{"id":1,"title":"Sintel","torrents":[
+            {"rawTitle":"Sintel.2010.2160p.mkv","sizeBytes":5490455040,"seeders":7,"leechers":9,"infoHash":")" + hash + R"(","magnetUrl":"magnet:?xt=urn:btih:)" + hash + R"(&tr=x"},
+            {"rawTitle":"Sintel.2010.1080p.mkv","sizeBytes":1,"seeders":1,"leechers":0,"infoHash":")" + hash + R"("},
+            {"rawTitle":"Without a key there is no link","sizeBytes":1,"seeders":1,"leechers":0}]},
+            {"id":2,"title":"Nothing to download","torrents":[]}]})");
+    ASSERT_EQ(results.size(), 2u);
+    EXPECT_EQ(results[0].name, "Sintel.2010.2160p.mkv");
+    EXPECT_EQ(results[0].magnet_or_download_url, "magnet:?xt=urn:btih:" + hash + "&tr=x");
+    EXPECT_EQ(results[0].size, 5490455040);
+    EXPECT_EQ(results[0].seeds, 7);
+    EXPECT_EQ(results[0].peers, 9);
+    EXPECT_TRUE(results[1].magnet_or_download_url.starts_with("magnet:?xt=urn:btih:" + hash + "&dn=Sintel"));
+    EXPECT_TRUE(infrastructure::engines::ApiTorrentSearchEngine::parse("TorrentClaw", R"({"total":0,"results":[]})").empty());
+    // Its answer to a wrong key
+    EXPECT_THROW(infrastructure::engines::ApiTorrentSearchEngine::parse("TorrentClaw",
+        R"({"total":1,"_notice":"Magnet links require a free API key.","results":[{"title":"Sintel","torrents":[{"rawTitle":"Sintel.mkv","seeders":1}]}]})"),
+        application::SearchProblem);
+}
+
+TEST(TorrentSearchParser, OffersTorrentClawOnlyWithAKey)
+{
+    std::string key;
+    const auto engines = infrastructure::engines::default_torrent_search_engines([&] { return key; });
+    ASSERT_EQ(engines.back()->name(), "TorrentClaw");
+    EXPECT_TRUE(engines.front()->ready());
+    EXPECT_FALSE(engines.back()->ready());
+    EXPECT_THROW(engines.back()->search("sintel"), application::SearchProblem);
+    key = "abc";
+    EXPECT_TRUE(engines.back()->ready());
 }
 
 TEST(TorrentSearchParser, IgnoresIncompleteResultsAndRejectsInvalidJson)

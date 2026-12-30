@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 # The only place that sets the version; the pages and the user agent use it.
-project(FetchStation VERSION 2.9.2 LANGUAGES CXX)
+project(FetchStation VERSION 2.10.0 LANGUAGES CXX)
 add_compile_definitions(FS_VERSION="${PROJECT_VERSION}")
 
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -190,6 +190,7 @@ if(BUILD_TESTING)
         GTest::gtest_main
         Drogon::Drogon
         unofficial::sqlite3::sqlite3
+        CURL::libcurl
     )
 
     add_executable(tf_migration_tool_tests tests/migration_tool_test.cpp)

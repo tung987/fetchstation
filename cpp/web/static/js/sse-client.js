@@ -870,7 +870,7 @@ async function loadTabData(tabName, transferId) {
 if (tabName === 'hosts') {
     panel.replaceChildren();
     const table = document.createElement('table');
-    table.className = 'transfer-table';
+    table.className = 'list-table';
     const header = table.createTHead().insertRow();
     ['IP', 'Client', 'Down Speed', 'Up Speed', 'Progress %', 'Flags'].forEach(name => {
         const th = document.createElement('th'); th.textContent = name; header.append(th);
@@ -973,143 +973,158 @@ function updateStatsPanel(stats) {
     }
     panel.append(grid);
 }
+// The "more actions" menu of a file opens under its button, or above it where
+// there is no room.
+document.addEventListener('click', event => {
+    const button = event.target.closest('.item-buttons [data-menu]');
+    if (!button) return;
+    const menu = button.nextElementSibling, box = button.getBoundingClientRect();
+    menu.showPopover();
+    menu.style.left = Math.max(8, box.right - menu.offsetWidth) + 'px';
+    menu.style.top = (box.bottom + menu.offsetHeight + 8 < innerHeight ? box.bottom + 4 : Math.max(8, box.top - menu.offsetHeight - 4)) + 'px';
+    menu.querySelector('a, button').focus({ focusVisible: event.detail === 0 });
+});
+const closeFileMenu = () => document.querySelector('.file-menu:popover-open')?.hidePopover();
+addEventListener('scroll', closeFileMenu, { passive: true });
+addEventListener('resize', closeFileMenu);
+
+// As kind_of() in directory_browser_controller.hpp
+const FILE_KINDS = {
+    video: /\.(mp4|mkv|avi|mov|wmv|webm)$/i, audio: /\.(mp3|flac|aac|ogg|wav|m4a)$/i,
+    image: /\.(jpe?g|png|gif|webp|svg)$/i, archive: /\.(zip|tgz|gz|rar|7z|xz|iso)$/i, text: /\.(txt|nfo|sfv|srt|md|pdf)$/i
+};
+const fileKind = name => Object.keys(FILE_KINDS).find(kind => FILE_KINDS[kind].test(name)) || 'file';
+
+function makeElement(tag, props = {}, ...children) {
+    const element = Object.assign(document.createElement(tag), props);
+    element.append(...children);
+    return element;
+}
+function fileIcon(name) {  // From file_icons.html
+    const holder = document.createElement('template');
+    holder.innerHTML = `<svg class="icon icon-${name}" aria-hidden="true"><use href="#icon-${name}"/></svg>`;
+    return holder.content;
+}
+
 function updateFilesPanel(files) {
+    const make = makeElement, icon = fileIcon;
     const panel = document.getElementById('files'); panel.replaceChildren();
     if (!files.length) { panel.textContent = 'No file details available.'; return; }
-    const table = document.createElement('table'); table.className = 'transfer-table';
-    const row = table.createTHead().insertRow();
-    ['Name', 'Size', 'Progress', 'Priority', 'Tools'].forEach(text => { const th = document.createElement('th'); th.textContent = text; row.append(th); });
+    const { transferId, torrent } = document.getElementById('transfer-detail').dataset;
+    const withPriority = torrent !== undefined;  // Other downloads have no choice of files
+    async function post(route, payload) {
+        const response = await fetch(route, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-FS-CSRF': getCsrfToken() },
+            body: JSON.stringify(payload)
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || 'the server refused');
+        return result;
+    }
+
+    const table = make('table', { className: 'list-table' });
+    const head = table.createTHead().insertRow();
+    head.append(make('th', { textContent: 'Name' }), make('th', { className: 'number', textContent: 'Size' }),
+        make('th', { className: 'number', textContent: 'Progress' }));
+    if (withPriority) head.append(make('th', { className: 'priority', textContent: 'Priority' }));
+    head.append(make('th', {}, make('span', { className: 'visually-hidden', textContent: 'Actions' })));
     const body = table.createTBody();
+
     files.forEach((file, index) => {
-        const tr = body.insertRow();
-        [file.name, formatBytes(file.size), `${(Number(file.progress || 0) * 100).toFixed(1)}%`].forEach(value => {
-            const td = tr.insertCell(); td.textContent = String(value);
-        });
-        const cell = tr.insertCell();
-        const select = document.createElement('select');
-        select.setAttribute('aria-label', `Priority for ${file.name}`);
-        for (const [value, label] of [[0, 'Skip'], [4, 'Normal'], [7, 'High']]) {
-            const option = document.createElement('option');
-            option.value = String(value);
-            option.textContent = label;
-            option.selected = Number(file.priority) === value;
-            select.append(option);
-        }
-        select.addEventListener('change', async () => {
-            const transferId = document.getElementById('transfer-detail')?.dataset.transferId;
-            const previous = file.priority;
-            select.disabled = true;
-            try {
-                const response = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/files/priority`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'X-FS-CSRF': getCsrfToken() },
-                    body: JSON.stringify({ file_index: Number(file.file_index ?? index), priority: Number(select.value) })
-                });
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                file.priority = Number(select.value);
-            } catch (error) {
-                select.value = String(previous);
-                console.error('Could not update torrent file priority:', error);
-            } finally {
-                select.disabled = false;
-            }
-        });
-        cell.append(select);
-        const tools = tr.insertCell();
-        const transferId = document.getElementById('transfer-detail')?.dataset.transferId;
-        const name = String(file.name || '');
-        const lower = name.toLowerCase();
-        const archive = /\.(zip|tar\.gz|tgz)$/.test(lower);
-        const nfo = lower.endsWith('.nfo');
-        for (const [action, label] of [['move', 'Move'], ['rename', 'Rename'],
-                                      ...(archive ? [['uncomp', 'Extract']] : []),
-                                      ...(nfo ? [['nfo', 'View NFO']] : [])]) {
-            const link = document.createElement('a');
-            link.href = `/tools/${action}?transfer=${encodeURIComponent(transferId)}&file=${encodeURIComponent(name)}`;
-            link.textContent = label;
-            link.className = 'btn btn-sm';
-            tools.append(link, document.createTextNode(' '));
-        }
-        const path = name;
-        const url = action => `/api/files/${action}?transfer=${encodeURIComponent(transferId)}&path=${encodeURIComponent(path)}`;
-        const download = document.createElement('a');
-        download.href = url('download');
-        download.textContent = 'Download';
-        tools.append(download, document.createTextNode(' '));
-        if (/\.(mp4|mkv|avi|mov|wmv|mp3|flac|aac)$/i.test(name)) {
-            const stream = document.createElement('a');
-            stream.href = url('stream');
-            stream.textContent = 'Open in VLC';
-            stream.title = 'Copy this URL into VLC Open Network Stream';
-            tools.append(stream, document.createTextNode(' '));
-        }
-        async function operation(route, payload) {
-            const response = await fetch(route, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json', 'X-FS-CSRF': getCsrfToken()},
-                body: JSON.stringify({...payload, transfer: transferId})
-            });
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || 'Operation failed');
-            return result;
-        }
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.textContent = 'Delete';
-        remove.addEventListener('click', async () => {
-            if (!confirm(`Delete ${name}?`)) return;
-            try {
-                await operation('/api/files/delete', {path});
-                tr.remove();
-            } catch (error) { alert(error.message); }
-        });
-        tools.append(remove);
-        if (name.toLowerCase().endsWith('.sfv')) {
-            const check = document.createElement('button');
-            check.type = 'button';
-            check.textContent = 'SFV Check';
-            check.addEventListener('click', async () => {
+        const name = String(file.name || ''), row = body.insertRow();
+        const size = formatBytes(file.size), progress = `${(Number(file.progress || 0) * 100).toFixed(1)}%`;
+        row.append(
+            make('td', {}, make('div', { className: 'item-name' }, icon(fileKind(name)),
+                make('span', {}, name, make('small', { className: 'narrow', textContent: `${size} · ${progress}` })))),
+            make('td', { className: 'number', textContent: size }), make('td', { className: 'number', textContent: progress }));
+
+        if (withPriority) {
+            const select = make('select');
+            select.setAttribute('aria-label', `Priority for ${name}`);
+            const choices = [[0, 'Skip'], [4, 'Normal'], [7, 'High']];
+            for (const [value, label] of choices) select.add(new Option(label, value));
+            select.value = String(file.priority);
+            select.addEventListener('change', async () => {
+                select.disabled = true;
                 try {
-                    alert(JSON.stringify(
-                        await operation('/api/files/sfv-check', {sfv_path: path}), null, 2));
-                } catch (error) { alert(error.message); }
+                    await post(`/api/transfers/${encodeURIComponent(transferId)}/files/priority`,
+                        { file_index: Number(file.file_index ?? index), priority: Number(select.value) });
+                    file.priority = Number(select.value);
+                } catch (error) {
+                    select.value = String(file.priority);
+                    showToast(`Could not change the priority: ${error.message}`, 'error');
+                } finally { select.disabled = false; }
             });
-            tools.append(check);
+            row.append(make('td', { className: 'priority' }, select));
         }
-    }); panel.append(table);
+
+        const url = action => `/api/files/${action}?transfer=${encodeURIComponent(transferId)}&path=${encodeURIComponent(name)}`;
+        const tool = action => `/tools/${action}?transfer=${encodeURIComponent(transferId)}&file=${encodeURIComponent(name)}`;
+        const menu = make('div', { className: 'file-menu', popover: 'auto' });
+        const link = (textContent, href, title = '') => menu.append(make('a', { textContent, href, title }));
+        const action = (textContent, work, danger = '') => {
+            const button = make('button', { type: 'button', className: 'menu-item' + danger, textContent });
+            button.addEventListener('click', () => { closeFileMenu(); work(); });
+            menu.append(button);
+        };
+        if (/\.(mp4|mkv|avi|mov|wmv|mp3|flac|aac)$/i.test(name)) link('Open in VLC', url('stream'), 'Copy this link into VLC, Open Network Stream');
+        if (/\.nfo$/i.test(name)) link('View NFO', tool('nfo'));
+        if (name.endsWith('.sfv')) action('Check files', async () => {
+            try {
+                const results = await post('/api/files/sfv-check', { sfv_path: name, transfer: transferId });
+                const bad = results.filter(item => item.status !== 'ok');
+                if (!results.length) showToast('The list names no files.', 'info');
+                else if (!bad.length) showToast('All files are complete and correct.', 'success');
+                else showToast(`${bad.length} of ${results.length} files have a problem: ${bad.slice(0, 5).map(item => item.file).join(', ')}`, 'error');
+            } catch (error) { showToast(`The check did not work: ${error.message}`, 'error'); }
+        });
+        if (/\.(zip|tar\.gz|tgz)$/i.test(name)) link('Extract…', tool('uncomp'));
+        link('Rename…', tool('rename'));
+        link('Move…', tool('move'));
+        action('Delete…', async () => {
+            if (!confirm(`Delete “${name}”? This cannot be undone.`)) return;
+            try {
+                await post('/api/files/delete', { path: name, transfer: transferId });
+                row.remove();
+                showToast(`Deleted “${name}”`, 'success');
+            } catch (error) { showToast(`Could not delete it: ${error.message}`, 'error'); }
+        }, ' danger');
+
+        const download = make('a', { className: 'icon-button', href: url('download'), title: 'Download' }, icon('download'));
+        download.setAttribute('aria-label', `Download ${name}`);
+        const more = make('button', { type: 'button', className: 'icon-button', title: 'More actions' }, icon('more'));
+        more.dataset.menu = '';
+        more.setAttribute('aria-label', `More actions for ${name}`);
+        more.setAttribute('aria-haspopup', 'true');
+        row.append(make('td', { className: 'item-buttons' }, download, more, menu));
+    });
+    panel.append(make('div', { className: 'file-panel' }, table));
 }
 function updateChecksumsPanel(files) {
-    const panel = document.getElementById('checksums');
-    panel.replaceChildren();
+    const panel = document.getElementById('checksums'); panel.replaceChildren();
     if (!files.length) { panel.textContent = 'No completed output files available.'; return; }
-    const table = document.createElement('table');
-    table.className = 'transfer-table';
-    const header = table.createTHead().insertRow();
-    ['Name', 'Size', 'MD5', 'SHA1', 'SHA256'].forEach(name => {
-        const th = document.createElement('th'); th.textContent = name; header.append(th);
-    });
+    const make = makeElement;
+    const table = make('table', { className: 'list-table' });
+    table.createTHead().insertRow().append(make('th', { textContent: 'Name' }), make('th', { textContent: 'Checksums' }));
     const body = table.createTBody();
-    files.forEach(file => {
-        const row = body.insertRow();
-        [file.name, formatBytes(file.size)].forEach(value => {
-            row.insertCell().textContent = value;
-        });
-        ['md5', 'sha1', 'sha256'].forEach(key => {
-            const cell = row.insertCell();
-            const code = document.createElement('code');
-            code.textContent = file[key];
-            const copy = document.createElement('button');
-            copy.type = 'button'; copy.className = 'btn btn-sm';
-            copy.textContent = 'Copy';
-            copy.setAttribute('aria-label', `Copy ${key} for ${file.name}`);
+    for (const file of files) {
+        const list = make('dl', { className: 'checksum' });
+        for (const [key, label] of [['md5', 'MD5'], ['sha1', 'SHA1'], ['sha256', 'SHA256']]) {
+            const copy = make('button', { type: 'button', className: 'icon-button', title: 'Copy' }, fileIcon('copy'));
+            copy.setAttribute('aria-label', `Copy ${label} of ${file.name}`);
             copy.addEventListener('click', async () => {
-                try { await navigator.clipboard.writeText(file[key]); copy.textContent = 'Copied'; }
-                catch (_) { copy.textContent = 'Copy failed'; }
+                try { await navigator.clipboard.writeText(file[key]); showToast(`${label} copied`, 'success'); }
+                catch (_) { showToast('Could not copy it. Select the text instead.', 'error'); }
             });
-            cell.append(code, ' ', copy);
-        });
-    });
-    panel.append(table);
+            list.append(make('dt', { textContent: label }), make('dd', {}, make('code', { textContent: file[key] })), copy);
+        }
+        body.insertRow().append(
+            make('td', {}, make('div', { className: 'item-name' }, fileIcon(fileKind(file.name)),
+                make('span', {}, file.name, make('small', { textContent: formatBytes(file.size) })))),
+            make('td', {}, list));
+    }
+    panel.append(make('div', { className: 'file-panel' }, table));
 }
 function updateLogPanel(lines) {
     const panel = document.getElementById('log'); panel.replaceChildren();

@@ -1,5 +1,6 @@
+{{> file_icons}}
 <a href="/" class="back-link">&larr; Back to Transfers</a>
-<div class="detail-card" id="transfer-detail" data-transfer-id="{{id}}">
+<div class="detail-card" id="transfer-detail" data-transfer-id="{{id}}"{{#is_torrent}} data-torrent{{/is_torrent}}>
 <h2>Transfer Detail</h2>
 <nav class="tab-nav" aria-label="Transfer detail tabs">
   <a href="#details" class="tab-link active" data-tab="details">Details</a>
@@ -66,7 +67,7 @@
   {{#can_restart}}<button class="btn btn-success" onclick="transferControl('{{id}}','restart')">Restart</button>{{/can_restart}}
   {{#can_wipe}}<button class="btn btn-warning" onclick="transferControl('{{id}}','wipe')">Wipe &amp; Retry</button>{{/can_wipe}}
   <button class="btn btn-danger" onclick="deleteTransfer('{{id}}')">Delete</button>
-  {{#is_torrent}}<a class="btn" href="/api/transfers/{{id}}/metadata">Download Metadata</a>{{/is_torrent}}
+  {{#has_metadata}}<a class="btn" href="/api/transfers/{{id}}/metadata">Download .torrent file</a>{{/has_metadata}}
 </div></section>
 </div>
 </div>

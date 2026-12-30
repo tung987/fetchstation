@@ -65,7 +65,7 @@ public:
             transfer->destination,
             scheduler_ && scheduler_->seeding(transfer->id) ? "Seeding" : SharedControllerBase::status_to_string(transfer->status),
             username, csrf_token, created_date.str(), username, transfer->error_message,
-            TemplateEngine::render("transfer_timeline", timeline));
+            TemplateEngine::render("transfer_timeline", timeline), transfer->source);
         auto response = SharedControllerBase::create_response(html);
         callback(response);
     }

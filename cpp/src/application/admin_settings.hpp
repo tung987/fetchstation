@@ -135,9 +135,10 @@ public:
         else if (category == "search")
         {
             value["enabled_engines"] = Json::arrayValue;
-            for (const auto* name : {"The Pirate Bay", "Torrents-CSV", "BitSearch"})
+            for (const auto* name : {"The Pirate Bay", "Torrents-CSV", "BitSearch", "TorrentClaw"})
                 value["enabled_engines"].append(name);
             value["engine_order"] = value["enabled_engines"];
+            value["torrentclaw_key"] = "";
         }
         else if (category == "activity")
         {
@@ -199,7 +200,8 @@ public:
     static bool is_secret(const std::string& key)
     {
         return key == "telegram_token" || key == "ntfy_token" || key == "smtp_password" || key == "whatsapp_token" ||
-               key == "discord_url" || key == "usenet_password" || key == "torrent_proxy_password";
+               key == "discord_url" || key == "usenet_password" || key == "torrent_proxy_password" ||
+               key == "torrentclaw_key";
     }
 
     // Host and port of "host:port", or an empty host if it is not one.
@@ -244,7 +246,7 @@ private:
         if (key == "whatsapp_template" || key == "whatsapp_language" || key == "whatsapp_token") return only("_-.");
         if (key == "usenet_host") return only(".-");
         if (key == "usenet_user" || key == "usenet_password") return text.find_first_of("\r\n") == std::string::npos;
-        if (key == "ntfy_token") return only("_-.");
+        if (key == "ntfy_token" || key == "torrentclaw_key") return only("_-.");
         if (key == "torrent_interface") return only("._-");
         if (key == "torrent_proxy") return !parse_address(text).first.empty();
         return true;

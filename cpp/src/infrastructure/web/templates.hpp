@@ -1,6 +1,7 @@
 #pragma once
 
 #include "html_templates.hpp"
+#include "../../application/transfer_source.hpp"
 
 #include <mutex>
 #include <string>
@@ -167,7 +168,8 @@ public:
         const std::string& created_at = "",
         const std::string& owner = "",
         const std::string& error_message = "",
-        const std::string& page_end = "")
+        const std::string& page_end = "",
+        const std::string& link = "")  // What `source` is a readable name of
     {
         auto data = status_flags(status);
         data["id"] = id;
@@ -176,7 +178,10 @@ public:
         data["error_message"] = error_message;
         data["created_at"] = created_at;
         data["owner"] = owner;
-        data["is_torrent"] = source.starts_with("magnet:") || source.ends_with(".torrent");
+        const auto& origin = link.empty() ? source : link;
+        const bool torrent = tf::application::classify_source(origin) == tf::application::SourceType::BitTorrent;
+        data["is_torrent"] = torrent;
+        data["has_metadata"] = torrent && !tf::application::is_remote_source(origin);
         return page_template("FetchStation — Transfer " + id.substr(0, 8), render("transfer_detail", data),
                              "transfers", username, csrf_token, page_end);
     }
