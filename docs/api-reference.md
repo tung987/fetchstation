@@ -102,6 +102,7 @@ curl -k -b cookies.txt -H "X-FS-CSRF: $token" -H 'Content-Type: application/json
 | GET | `/profile` | None | HTML | Session | `profile_controller::page` |
 | GET | `/api/profile` | None | JSON | Session | `profile_controller::data` |
 | GET | `/first-password` | None | HTML | Session | `profile_controller::first_password_page` |
+| PUT | `/api/profile/username` | `username`, `current_password` | JSON | Session | `profile_controller::change_username` |
 | PUT | `/api/profile/password` | `current_password`, `new_password` | JSON | Session | `profile_controller::change_password` |
 | GET | `/api/profile/display` | None | JSON | Session | `profile_controller::get_display` |
 | PUT | `/api/profile/display` | `rows_per_page`, `date_format`, `theme`, `language`, `hidden_columns` | JSON | Session | `profile_controller::put_display` |
@@ -222,6 +223,9 @@ curl -k -b cookies.txt -H "X-FS-CSRF: $token" -H 'Content-Type: application/json
 | POST | `/api/tools/uncomp` | `archive_path`, `transfer` | JSON | Session | `file_tools_controller::uncomp` |
 | GET | `/api/tools/folders` | `path` | JSON | Administrator | `file_tools_controller::folders` |
 | POST | `/api/tools/folder` | `path` (its parent), `name` | JSON | Administrator | `file_tools_controller::new_folder` |
+| POST | `/api/tools/copy` | `sources` (list), `folder` | JSON | Administrator | `file_tools_controller::copy` |
+| GET | `/api/tools/copies` | None | JSON | Administrator | `file_tools_controller::copies` |
+| POST | `/api/tools/copies/cancel` | `id` (stops it, or removes one that has ended) | JSON | Administrator | `file_tools_controller::cancel_copy` |
 | GET | `/api/tools/nfo` | `path`, `transfer` | JSON | Session | `file_tools_controller::nfo` |
 | GET | `/maketorrent` | None | HTML | Session | `make_torrent_controller::maker_page` |
 | POST | `/api/maketorrent` | `add_as_transfer`, `path`, `piece_length`, `private`, `tracker_url`, `web_seeds` | JSON | Session | `make_torrent_controller::generate` |

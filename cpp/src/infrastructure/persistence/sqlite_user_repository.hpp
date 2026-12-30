@@ -84,6 +84,21 @@ public:
         return success;
     }
 
+    bool rename(const std::string& user_id, const std::string& username) override
+    {
+        sqlite3_stmt* statement = nullptr;
+        if (sqlite3_prepare_v2(database_.handle(),
+                               "UPDATE users SET username = ?1 WHERE id = ?2 "
+                               "AND NOT EXISTS (SELECT 1 FROM users WHERE username = ?1 AND id <> ?2)",
+                               -1, &statement, nullptr) != SQLITE_OK)
+            return false;
+        sqlite3_bind_text(statement, 1, username.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(statement, 2, user_id.c_str(), -1, SQLITE_TRANSIENT);
+        const bool success = sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(database_.handle()) > 0;
+        sqlite3_finalize(statement);
+        return success;
+    }
+
     bool delete_user(const std::string& user_id) override
     {
         sqlite3_stmt* statement = nullptr;

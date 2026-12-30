@@ -14,10 +14,12 @@
 <div class="bulk-bar file-bulk" id="file-bulk" role="group" aria-label="Selected files">
   <span id="file-count" role="status"></span>
   <button type="button" class="btn btn-sm" id="move-selected">Move…</button>
+  <button type="button" class="btn btn-sm" id="copy-selected">Copy…</button>
   <button type="button" class="btn btn-danger-outline btn-sm" id="delete-selected">Delete…</button>
   <button type="button" class="btn btn-ghost btn-sm" id="clear-selected">Clear</button>
 </div>
 {{/can_manage}}
+{{#can_manage}}<ul class="copies" id="copies" aria-label="Copies" hidden></ul>{{/can_manage}}
 <section class="card list-card">
   <header>
     <nav aria-label="Breadcrumb">
@@ -68,6 +70,7 @@
             {{/is_folder}}
             <button type="button" class="menu-item" data-rename>Rename…</button>
             <button type="button" class="menu-item" data-move>Move…</button>
+            <button type="button" class="menu-item" data-copy>Copy…</button>
             <button type="button" class="menu-item danger" data-delete>Delete…</button>
           </div>
           {{/can_manage}}
@@ -104,7 +107,7 @@
 {{#can_manage}}
 <dialog id="move-dialog" class="check-dialog move-dialog" aria-labelledby="move-title">
   <h2 id="move-title"></h2>
-  <nav class="move-path" id="move-path" aria-label="Folder to move to"></nav>
+  <nav class="move-path" id="move-path" aria-label="Chosen folder"></nav>
   <ul id="move-folders" aria-label="Folders"></ul>
   <p class="dialog-error" id="move-error" role="alert" hidden></p>
   <div class="dialog-buttons">
@@ -137,6 +140,13 @@
 #name-title{overflow-wrap:anywhere}
 .check-dialog #name-input{width:100%;margin:0}
 .dialog-error{margin:var(--tf-space-3) 0 0;padding:var(--tf-space-2) var(--tf-space-3);border-radius:var(--tf-radius-md);background:var(--tf-danger-soft);color:var(--tf-danger-ink);text-align:left;overflow-wrap:anywhere}
+.copies{margin:0 0 var(--tf-space-3);padding:0;list-style:none}
+.copies li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:var(--tf-space-1) var(--tf-space-4);margin-bottom:var(--tf-space-2);padding:var(--tf-space-3) var(--tf-space-5);background:var(--tf-bg-surface);border:1px solid var(--tf-border);border-radius:var(--tf-radius-lg);font-size:.875rem}
+.copies strong{overflow-wrap:anywhere}
+.copies .btn{grid-row:span 3;margin:0}
+.copies progress{width:100%;height:8px;accent-color:var(--tf-accent)}
+.copies small{color:var(--tf-text-secondary);font-size:.8125rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.copies .copy-problem{color:var(--tf-danger-ink)}
 .dialog-buttons{display:flex;justify-content:flex-end;gap:var(--tf-space-2);margin-top:var(--tf-space-5)}
 .dialog-buttons .btn{margin:0}
 #move-new{margin-right:auto}
@@ -319,7 +329,7 @@ function rename(row) {
   $('name-input').setSelectionRange(0, dot > 0 && !isFolder(row) ? dot : old.length);
 }
 
-let moving = [], openFolder = here;
+let moving = [], copying = false, openFolder = here;
 async function showFolder(folder) {
   let folders;
   try {
@@ -351,14 +361,94 @@ async function showFolder(folder) {
     note.textContent = 'No folders in here.';
     $('move-folders').append(note);
   }
-  $('move-here').disabled = folder === here;
-  $('move-here').title = folder === here ? 'Already in this folder' : '';
+  $('move-here').disabled = folder === here && !copying;  // A copy beside the first one gets a number
+  $('move-here').title = $('move-here').disabled ? 'Already in this folder' : '';
 }
-async function move(items) {
+async function move(items, copy = false) {
   moving = items;
-  $('move-title').textContent = `Move ${nameAll(items)}`;
+  copying = copy;
+  $('move-title').textContent = `${copy ? 'Copy' : 'Move'} ${nameAll(items)}`;
+  $('move-here').textContent = copy ? 'Copy here' : 'Move here';
   await showFolder(here);
   $('move-dialog').showModal();
+}
+
+// ---- Copies run on the server, also when this page is closed.
+const jobLines = new Map(), startedHere = new Set();
+let copyTimer = 0;
+const size = bytes => {
+  let unit = 0;
+  while (bytes >= 1024 && unit < 4) { bytes /= 1024; ++unit; }
+  return `${bytes.toFixed(unit ? 1 : 0)} ${['B', 'KB', 'MB', 'GB', 'TB'][unit]}`;
+};
+const duration = seconds => seconds < 60 ? 'under a minute left' : seconds < 3600 ? `${Math.ceil(seconds / 60)} min left`
+  : `${Math.floor(seconds / 3600)} h ${Math.ceil(seconds % 3600 / 60)} min left`;
+
+function copyLine(job) {
+  const line = document.createElement('li');
+  for (const tag of ['strong', 'button', 'progress', 'small']) line.append(document.createElement(tag));
+  const button = line.querySelector('button');
+  button.type = 'button';
+  button.className = 'btn btn-sm';
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try { await post('/api/tools/copies/cancel', {id: job.id}); } catch (error) { console.warn(error); }  // Already gone
+    button.disabled = false;
+    showCopies();
+  });
+  return line;
+}
+function updateCopy(line, job) {
+  const [title, button, bar, note] = line.children;
+  const what = job.items === 1 ? `“${job.name}”` : `${job.items} items`, where = job.folder || 'Downloads';
+  const active = job.state === 'waiting' || job.state === 'copying';
+  const some = job.items > 1 ? `${job.copied} of ${job.items} copied. ` : '';
+  title.textContent = active ? `Copying ${what} to ${where}` : job.state === 'cancelled' ? `Stopped copying ${what} to ${where}`
+    : job.problems.length === job.items ? `Could not copy ${what} to ${where}` : `Copied ${what} to ${where}`;
+  button.textContent = active ? 'Cancel' : 'Dismiss';
+  bar.hidden = !active;
+  bar.max = job.total_bytes || 1;
+  bar.setAttribute('aria-label', title.textContent);
+  if (job.state === 'waiting' || !job.total_bytes) bar.removeAttribute('value'); else bar.value = job.done_bytes;
+  note.className = !active && job.problems.length ? 'copy-problem' : '';
+  if (active) note.textContent = job.state === 'waiting' ? 'Starts after the one above' : !job.total_bytes ? 'Looking at the files…'
+    : [`${size(job.done_bytes)} of ${size(job.total_bytes)}`, job.rate > 0 && `${size(job.rate)}/s`,
+       job.rate > 0 && duration((job.total_bytes - job.done_bytes) / job.rate)].filter(Boolean).join(', ');
+  else {
+    note.textContent = (job.problems.length || job.state === 'cancelled' ? some : '') + job.problems.slice(0, 5).join(' ') +
+      (job.problems.length > 5 ? ` And ${job.problems.length - 5} more.` : '') + ' ';
+    if (job.copied && job.folder !== here) {
+      const link = document.createElement('a');
+      link.href = '/dir?path=' + encodeURIComponent(job.folder);
+      link.textContent = 'Open folder';
+      note.append(link);
+    }
+  }
+}
+async function showCopies() {
+  clearTimeout(copyTimer);
+  let jobs;
+  try {
+    const response = await fetch('/api/tools/copies');
+    if (!response.ok) throw Error(response.status);
+    jobs = await response.json();
+  } catch { copyTimer = setTimeout(showCopies, 5000); return; }
+  let arrived = false;
+  for (const job of jobs) {
+    if (!jobLines.has(job.id)) {
+      jobLines.set(job.id, {line: copyLine(job), copied: startedHere.has(job.id) ? 0 : job.copied});
+      $('copies').append(jobLines.get(job.id).line);
+    }
+    const known = jobLines.get(job.id);
+    if (job.folder === here && job.copied > known.copied) arrived = true;
+    updateCopy(known.line, job);
+  }
+  for (const [id, {line}] of jobLines) if (!jobs.some(job => job.id === id)) { line.remove(); jobLines.delete(id); }
+  $('copies').hidden = !jobs.length;
+  // Show new files, unless that would interrupt something
+  if (arrived && !playing && !picked().length && !$('file-filter').value && !document.querySelector('dialog[open], .file-menu:popover-open')) { location.reload(); return; }
+  if (!arrived) for (const job of jobs) jobLines.get(job.id).copied = job.copied;
+  if (arrived || jobs.some(job => job.state === 'waiting' || job.state === 'copying')) copyTimer = setTimeout(showCopies, 1000);
 }
 
 if ($('file-bulk')) {
@@ -368,6 +458,7 @@ if ($('file-bulk')) {
   });
   $('clear-selected').addEventListener('click', () => { for (const row of rows) pick(row).checked = false; showPicked(); });
   $('move-selected').addEventListener('click', () => move(picked()));
+  $('copy-selected').addEventListener('click', () => move(picked(), true));
   $('delete-selected').addEventListener('click', () => remove(picked()));
   $('new-folder').addEventListener('click', () => askName('New folder', 'Create', '', async name => {
     await post('/api/tools/folder', {path: here, name});
@@ -381,6 +472,17 @@ if ($('file-bulk')) {
   $('move-here').addEventListener('click', async () => {
     const folder = openFolder;
     $('move-here').disabled = true;
+    if (copying) {
+      try {
+        startedHere.add((await post('/api/tools/copy', {sources: moving.map(pathOf), folder})).id);
+        $('move-dialog').close();
+        for (const row of rows) pick(row).checked = false;
+        showPicked();
+        showCopies();
+      } catch (error) { showError($('move-error'), error.message); }
+      $('move-here').disabled = false;
+      return;
+    }
     await forEach(moving, row => post('/api/tools/move', {transfer: '', source: pathOf(row), destination: join(folder, row.dataset.name)}),
       `Moved ${nameAll(moving)} to ${folder || 'Downloads'}`, text => showError($('move-error'), text));
     $('move-here').disabled = false;
@@ -395,8 +497,9 @@ if ($('file-bulk')) {
     $('name-save').disabled = false;
   });
   document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
-  for (const [key, work] of [['rename', rename], ['move', row => move([row])], ['delete', row => remove([row])]])
+  for (const [key, work] of [['rename', rename], ['move', row => move([row])], ['copy', row => move([row], true)], ['delete', row => remove([row])]])
     document.querySelectorAll(`[data-${key}]`).forEach(button => button.addEventListener('click', () => { closeMenu(); work(button.closest('tr')); }));
+  document.addEventListener('DOMContentLoaded', showCopies);
   showPicked();  // The browser may remember ticks after a reload
 }
 

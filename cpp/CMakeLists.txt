@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 # The only place that sets the version; the pages and the user agent use it.
-project(FetchStation VERSION 2.8.0 LANGUAGES CXX)
+project(FetchStation VERSION 2.9.0 LANGUAGES CXX)
 add_compile_definitions(FS_VERSION="${PROJECT_VERSION}")
 
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -235,6 +235,11 @@ if(BUILD_TESTING)
         ${ARGON2_LIBRARY}
     )
 
+    add_executable(tf_file_copier_tests tests/file_copier_test.cpp)
+    target_compile_features(tf_file_copier_tests PRIVATE cxx_std_20)
+    target_include_directories(tf_file_copier_tests PRIVATE src)
+    target_link_libraries(tf_file_copier_tests PRIVATE GTest::gtest_main)
+
     add_executable(tf_transfer_scheduler_tests tests/transfer_scheduler_test.cpp)
     target_compile_features(tf_transfer_scheduler_tests PRIVATE cxx_std_20)
     target_include_directories(tf_transfer_scheduler_tests PRIVATE src)
@@ -279,6 +284,7 @@ if(BUILD_TESTING)
     gtest_discover_tests(tf_ingest_tests)
     gtest_discover_tests(tf_web_page_tests)
     gtest_discover_tests(tf_transfer_scheduler_tests)
+    gtest_discover_tests(tf_file_copier_tests)
     gtest_discover_tests(tf_web_integration_tests)
 
     add_test(NAME fetchstation.startup COMMAND fetchstation --no-run)

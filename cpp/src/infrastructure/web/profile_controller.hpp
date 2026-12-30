@@ -24,6 +24,7 @@ public:
     ADD_METHOD_TO(ProfileController::first_password_page, "/first-password", drogon::Get);
     ADD_METHOD_TO(ProfileController::data, "/api/profile", drogon::Get);
     ADD_METHOD_TO(ProfileController::change_password, "/api/profile/password", drogon::Put);
+    ADD_METHOD_TO(ProfileController::change_username, "/api/profile/username", drogon::Put);
     ADD_METHOD_TO(ProfileController::get_display, "/api/profile/display", drogon::Get);
     ADD_METHOD_TO(ProfileController::put_display, "/api/profile/display", drogon::Put);
     METHOD_LIST_END
@@ -174,6 +175,29 @@ public:
         callback(SharedControllerBase::create_json_response(result));
     }
 
+    // The account keeps its id, and with it everything that belongs to it.
+    void change_username(const drogon::HttpRequestPtr& req,
+                         std::function<void(const drogon::HttpResponsePtr&)>&& callback)
+    {
+        const auto refuse = [&](const char* text, drogon::HttpStatusCode code) {
+            callback(SharedControllerBase::create_json_response(error(text), code));
+        };
+        if (!SharedControllerBase::is_authenticated(req)) return refuse("unauthorized", drogon::k401Unauthorized);
+        const auto body = req->getJsonObject();
+        if (!body || !body->isObject() || !(*body)["username"].isString() || !(*body)["current_password"].isString())
+            return refuse("username and current_password required", drogon::k400BadRequest);
+        const auto username = (*body)["username"].asString();
+        if (!valid_username(username))
+            return refuse("Use 1 to 64 characters, without slashes and without spaces at the ends.", drogon::k400BadRequest);
+        const auto user = users_.find_by_id(SharedControllerBase::get_user_id(req));
+        if (!user || !hasher_.verify((*body)["current_password"].asString(), user->password_hash))
+            return refuse("The current password is not right.", drogon::k403Forbidden);
+        if (!users_.rename(user->id, username)) return refuse("Somebody else has that username.", drogon::k409Conflict);
+        Json::Value result;
+        result["username"] = username;
+        callback(SharedControllerBase::create_json_response(result));
+    }
+
     void get_display(const drogon::HttpRequestPtr& req,
                      std::function<void(const drogon::HttpResponsePtr&)>&& callback)
     {
@@ -299,6 +323,13 @@ public:
     }
 
 private:
+    // It can also be the name of a home folder.
+    static bool valid_username(const std::string& name)
+    {
+        return !name.empty() && name.size() <= 64 && name != "." && name != ".." && name.front() != ' ' && name.back() != ' ' &&
+            std::none_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127 || c == '/' || c == '\\'; });
+    }
+
     static constexpr std::size_t kMinimumLength = 8;  // Of the first password
 
     tf::application::AdminSettings* admin_settings_;

@@ -547,8 +547,9 @@ int main(int argc, char* argv[])
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::StatsController>(stats_repo, user_repo, transfer_repo));
     drogon::app().registerController(dashboard_ctrl);
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::DirectoryBrowserController>(config.download_root, user_repo));
+    tf::application::FileCopier file_copier(config.download_root, [&](const std::filesystem::path& path) { return scheduler.incomplete(path); });
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileToolsController>(
-        config.download_root, transfer_repo, user_repo, &scheduler));
+        config.download_root, transfer_repo, user_repo, &scheduler, &file_copier));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileManagerController>(config.download_root, transfer_repo, user_repo));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::TransferRssController>(transfer_service, &scheduler));
     drogon::app().registerController(transfer_detail_ctrl);

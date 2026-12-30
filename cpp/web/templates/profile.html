@@ -1,5 +1,5 @@
 <h1>Profile</h1>
-<section><h2>Account</h2><p>Username: {{username}}</p><p>Role: {{role}}</p><p>Email: {{email}}</p>{{#storage}}<p>Storage: {{storage}}</p>{{/storage}}</section>
+<section><h2>Account</h2><p>Username: <span id="profile-username">{{username}}</span></p><p>Role: {{role}}</p><p>Email: {{email}}</p>{{#storage}}<p>Storage: {{storage}}</p>{{/storage}}</section>
 <section><h2>Transfers</h2><ul>
 {{#counts}}
   <li>{{status}}: {{count}}</li>
@@ -233,7 +233,34 @@
  });
 })();
 </script>
-<section id="account-settings" class="profile-section"><h2>Change password</h2>
+<section id="account-settings" class="profile-section"><h2>Change username</h2>
+<form id="profile-username-form" class="profile-form">
+<label class="form-group">New username <input id="new-username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
+<label class="form-group">Current password <input type="password" id="username-password" autocomplete="current-password" required></label>
+<button type="submit" class="btn btn-primary btn--lg">Change username</button>
+</form><p id="profile-username-message" role="status"></p>
+<script>
+document.getElementById('profile-username-form').addEventListener('submit', async function(e) {
+  e.preventDefault();
+  const message = document.getElementById('profile-username-message');
+  try {
+    const response = await fetch('/api/profile/username', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json',
+                'X-FS-CSRF': document.querySelector('meta[name="csrf-token"]').content},
+      body: JSON.stringify({username: document.getElementById('new-username').value.trim(),
+                            current_password: document.getElementById('username-password').value})
+    });
+    const result = await response.json();
+    if (!response.ok) { message.textContent = result.error || 'Username change failed'; return; }
+    document.getElementById('profile-username').textContent = result.username;
+    document.querySelector('.nav-user').textContent = '👤 ' + result.username;
+    message.textContent = `Username changed. Sign in as “${result.username}” from now on.`;
+    this.reset();
+  } catch (_) { message.textContent = 'Username change failed'; }
+});
+</script>
+<h2>Change password</h2>
 <form id="profile-password-form" class="profile-form">
 <label class="form-group">Current password <input type="password" id="current-password" autocomplete="current-password" required></label>
 <label class="form-group">New password <input type="password" id="new-password" autocomplete="new-password" required></label>

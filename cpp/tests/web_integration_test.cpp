@@ -106,6 +106,7 @@ struct TestFixture
     std::unique_ptr<tf::application::DefaultAuthenticationService> auth_service;
     std::unique_ptr<tf::application::DefaultTransferService> transfer_service;
     std::unique_ptr<tf::application::TransferScheduler> monitor_scheduler;
+    std::unique_ptr<tf::application::FileCopier> copier;
 
     std::unique_ptr<tf::infrastructure::persistence::SqliteRememberTokenRepository> remember_tokens;
     std::unique_ptr<tf::infrastructure::persistence::SqliteBackup> backup_service;
@@ -207,7 +208,8 @@ struct TestFixture
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::DirectoryBrowserController>(std::filesystem::temp_directory_path() / "tf-dir-browser-integration", *user_repo));
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileToolsController>(
             std::filesystem::temp_directory_path() / "tf-dir-browser-integration",
-            *transfer_repo, *user_repo));
+            *transfer_repo, *user_repo, nullptr,
+            (copier = std::make_unique<tf::application::FileCopier>(std::filesystem::temp_directory_path() / "tf-dir-browser-integration")).get()));
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileManagerController>(
             std::filesystem::temp_directory_path() / "tf-dir-browser-integration",
             *transfer_repo, *user_repo));
@@ -1290,6 +1292,60 @@ TEST_F(WebIntegrationTest, ProfilePasswordChangeVerifiesCurrentPassword)
 }
 
 
+TEST_F(WebIntegrationTest, PeopleRenameThemselves)
+{
+    const auto put = [&](const std::string& name, const std::string& password, const std::string& cookie, const std::string& csrf) {
+        CURL* curl = curl_easy_init();
+        Json::Value payload;
+        payload["username"] = name;
+        payload["current_password"] = password;
+        const auto body = Json::writeString(Json::StreamWriterBuilder(), payload);
+        curl_slist* headers = curl_slist_append(nullptr, "Content-Type: application/json");
+        headers = curl_slist_append(headers, ("Cookie: fs_session=" + cookie).c_str());
+        headers = curl_slist_append(headers, ("X-FS-CSRF: " + csrf).c_str());
+        curl_easy_setopt(curl, CURLOPT_URL, "http://127.0.0.1:18080/api/profile/username");
+        curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char*, size_t size, size_t count, void*) { return size * count; });
+        long status = 0;
+        curl_easy_perform(curl);
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+        return status;
+    };
+    const auto rename = [&](const std::string& name, const std::string& password = "secret") {
+        return put(name, password, fixture_->session_cookie, fixture_->csrf_token);
+    };
+    const auto before = fixture_->user_repo->find_by_username("admin");
+    ASSERT_TRUE(before);
+    tf::domain::User other;
+    other.id = "rename-other";
+    other.username = "taken";
+    ASSERT_TRUE(fixture_->user_repo->create(other));
+
+    EXPECT_EQ(put("tung", "secret", "", ""), 401);
+    EXPECT_EQ(put("tung", "secret", fixture_->session_cookie, "wrong"), 403);
+    EXPECT_EQ(rename("tung", "wrong"), 403);
+    EXPECT_EQ(rename("taken"), 409);
+    for (const std::string wrong : {"", " tung", "tung ", "..", "a/b", "a\\b", "a\nb"}) EXPECT_EQ(rename(wrong), 400) << wrong;
+    EXPECT_EQ(rename(std::string(65, 'a')), 400);
+    EXPECT_TRUE(fixture_->user_repo->find_by_username("admin"));
+
+    EXPECT_EQ(rename("tung"), 200);
+    EXPECT_FALSE(fixture_->auth_service->login("admin", "secret"));
+    EXPECT_TRUE(fixture_->auth_service->login("tung", "secret"));
+    const auto after = fixture_->user_repo->find_by_username("tung");
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after->id, before->id);
+    EXPECT_EQ(after->role, before->role);
+    EXPECT_NE(http_get("/profile", fixture_->session_cookie).body.find("tung"), std::string::npos) << "still signed in";
+    EXPECT_EQ(rename("tung"), 200) << "the same name again";
+    EXPECT_EQ(rename("admin"), 200);
+    fixture_->user_repo->delete_user("rename-other");
+}
+
 TEST_F(WebIntegrationTest, FileManagerDownloadStreamRangeDeleteAndSfv)
 {
     const auto root = std::filesystem::temp_directory_path() / "tf-dir-browser-integration";
@@ -1946,6 +2002,54 @@ TEST_F(WebIntegrationTest, FoldersAreMadeMovedRenamedAndListed)
     for (const auto* text : {"data-item=\"folder-tools/Kino%20%26%20S%C3%B6hne\"", "id=\"new-folder\"", "data-rename", "data-move", "const here = \"folder-tools\""})
         EXPECT_NE(page.body.find(text), std::string::npos) << text;
     fs::remove_all(root / "folder-tools");
+}
+
+TEST_F(WebIntegrationTest, FilesAreCopiedInTheBackground)
+{
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "tf-dir-browser-integration";
+    fs::create_directories(root / "copy-tools/Target");
+    std::ofstream(root / "copy-tools/a.txt") << "one";
+    std::ofstream(root / "copy-tools/b.txt") << "three";
+    const auto post = [&](const char* path, const std::string& body) { return http_post(path, body, fixture_->session_cookie, fixture_->csrf_token); };
+    const auto parse = [](const std::string& text) {
+        Json::Value value;
+        std::istringstream stream(text);
+        EXPECT_TRUE(Json::parseFromStream(Json::CharReaderBuilder(), stream, &value, nullptr)) << text;
+        return value;
+    };
+    EXPECT_EQ(http_get("/api/tools/copies").status_code, 401);
+    for (const auto* wrong : {"{}", "[]", R"({"sources":[],"folder":""})", R"({"sources":"a","folder":""})"})
+        EXPECT_EQ(post("/api/tools/copy", wrong).status_code, 400) << wrong;
+    for (const auto* denied : {R"({"sources":["../x"],"folder":""})", R"({"sources":[""],"folder":"copy-tools"})", R"({"sources":[1],"folder":""})",
+                               R"({"sources":["copy-tools/a.txt"],"folder":"../.."})"})
+        EXPECT_EQ(post("/api/tools/copy", denied).status_code, 403) << denied;
+    EXPECT_EQ(post("/api/tools/copy", R"({"sources":["copy-tools/none"],"folder":""})").status_code, 404);
+
+    const auto started = post("/api/tools/copy", R"({"sources":["copy-tools/a.txt","copy-tools/b.txt"],"folder":"copy-tools/Target"})");
+    ASSERT_EQ(started.status_code, 200) << started.body;
+    Json::Value job;
+    for (int i = 0; i < 200 && job["state"] != "done"; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const auto jobs = parse(http_get("/api/tools/copies", fixture_->session_cookie).body);
+        ASSERT_EQ(jobs.size(), 1u);
+        job = jobs[0];
+    }
+    EXPECT_EQ(job["id"], parse(started.body)["id"]);
+    EXPECT_EQ(job["name"].asString(), "a.txt");
+    EXPECT_EQ(job["folder"].asString(), "copy-tools/Target");
+    EXPECT_EQ(job["copied"].asInt(), 2);
+    EXPECT_EQ(job["total_bytes"].asInt(), 8);
+    EXPECT_EQ(job["done_bytes"].asInt(), 8);
+    EXPECT_TRUE(job["problems"].empty());
+    EXPECT_EQ(fs::file_size(root / "copy-tools/Target/b.txt"), 5u);
+    const auto dismiss = "{\"id\":" + job["id"].asString() + "}";
+    EXPECT_EQ(post("/api/tools/copies/cancel", dismiss).status_code, 200);
+    EXPECT_EQ(post("/api/tools/copies/cancel", dismiss).status_code, 404);
+    EXPECT_EQ(post("/api/tools/copies/cancel", "{}").status_code, 400);
+    EXPECT_TRUE(parse(http_get("/api/tools/copies", fixture_->session_cookie).body).empty());
+    fs::remove_all(root / "copy-tools");
 }
 
 TEST_F(WebIntegrationTest, FileToolsExtractsZipAndTarGz)

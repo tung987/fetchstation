@@ -174,6 +174,26 @@ public:
         return {};
     }
 
+    // Why a file or folder is not complete yet, or nothing. One that is seeding is.
+    std::string incomplete(const std::filesystem::path& path)
+    {
+        std::lock_guard lock(mutex_);
+        for (const auto& transfer : transfer_manager_.list())
+        {
+            if (is_seeding(transfer.id) || (!active_transfers_.contains(transfer.id) &&
+                (transfer.status == Status::Completed || transfer.status == Status::Failed))) continue;
+            const bool torrent = bittorrent_engine_ && engine_for(transfer.source) == bittorrent_engine_;
+            const auto stored = torrent ? stored_path(transfer) : output_of(transfer);
+            if (stored.empty()) continue;
+            std::error_code error;
+            auto files = std::filesystem::weakly_canonical(stored, error);
+            if (error) files = std::filesystem::path(stored).lexically_normal();
+            if (FileMover::within(files, path) || FileMover::within(path, files))
+                return "“" + files.filename().string() + "” is still downloading. Wait until it is complete.";
+        }
+        return {};
+    }
+
     // The unfinished or still seeding transfer of the same torrent, which cannot be loaded twice.
     std::optional<tf::domain::Transfer> same_torrent(const std::string& source)
     {

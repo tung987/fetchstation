@@ -1562,6 +1562,9 @@ TEST_F(MoveFilesTest, LeavesFilesInUseAlone)
     scheduler.poll();
     for (const auto* path : {"One", "One/film.mkv", "Films", "Films/Three"})
         EXPECT_NE(move(path, "Other/x").find("still downloading"), std::string::npos) << path;
+    EXPECT_NE(scheduler.incomplete(root / "One"), "");
+    EXPECT_NE(scheduler.incomplete(root / "Films"), "");
+    EXPECT_EQ(scheduler.incomplete(root / "Two"), "");
     EXPECT_EQ(move("Two", "Other/Two"), "");  // Finished
     EXPECT_EQ(move("page.html", "Other/page.html"), "");  // Beside them
 
@@ -1569,6 +1572,7 @@ TEST_F(MoveFilesTest, LeavesFilesInUseAlone)
     engine.shared.insert("one");
     scheduler.poll();
     EXPECT_NE(move("One", "Other/One").find("still seeding"), std::string::npos);
+    EXPECT_EQ(scheduler.incomplete(root / "One"), "") << "it can be copied";
     EXPECT_TRUE(std::filesystem::exists(root / "One/film.mkv"));
     engine.shared.clear();
     scheduler.poll();

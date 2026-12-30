@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.9.0
+
+### Added
+
+- Files and folders can be copied in the Files page, several at once. Copies run on the server,
+  one after another, and show their progress, speed and time left. They can be stopped, and go on
+  when the page is closed. On file systems such as Btrfs a copy is made at once and takes no
+  extra space until one of the two is changed.
+- People can change their own username in Profile, with their password. The account and everything
+  in it stay the same. With home folders turned on, new downloads go to a folder with the new name.
+
 ## 2.8.0
 
 ### Added

@@ -2,6 +2,7 @@
 
 #include "directory_browser_controller.hpp"
 #include "shared_controller_base.hpp"
+#include "../../application/file_copier.hpp"
 #include "../../application/transfer_repository.hpp"
 #include "../../application/transfer_scheduler.hpp"
 #include "../../application/user_repository.hpp"
@@ -32,14 +33,18 @@ public:
     ADD_METHOD_TO(FileToolsController::nfo, "/api/tools/nfo", drogon::Get);
     ADD_METHOD_TO(FileToolsController::folders, "/api/tools/folders", drogon::Get);
     ADD_METHOD_TO(FileToolsController::new_folder, "/api/tools/folder", drogon::Post);
+    ADD_METHOD_TO(FileToolsController::copy, "/api/tools/copy", drogon::Post);
+    ADD_METHOD_TO(FileToolsController::copies, "/api/tools/copies", drogon::Get);
+    ADD_METHOD_TO(FileToolsController::cancel_copy, "/api/tools/copies/cancel", drogon::Post);
     METHOD_LIST_END
 
     FileToolsController(std::filesystem::path root,
                         tf::application::TransferRepository& transfers,
                         tf::application::UserRepository& users,
-                        tf::application::TransferScheduler* scheduler = nullptr)
+                        tf::application::TransferScheduler* scheduler = nullptr,
+                        tf::application::FileCopier* copier = nullptr)
         : root_(std::filesystem::absolute(std::move(root))),
-          transfers_(transfers), users_(users), scheduler_(scheduler) {}
+          transfers_(transfers), users_(users), scheduler_(scheduler), copier_(copier) {}
 
     // Whether a file or folder may get this name.
     static bool valid_name(const std::string& name)
@@ -66,6 +71,77 @@ public:
         Json::Value result;
         result["folders"] = Json::arrayValue;
         for (const auto& name : names) result["folders"].append(name);
+        cb(SharedControllerBase::create_json_response(result));
+    }
+
+    // Starts copying files and folders into a folder. `copies` tells how far it is.
+    void copy(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb)
+    {
+        const auto body = req->getJsonObject();
+        const bool complete = body && body->isObject() && (*body)["folder"].isString() && (*body)["sources"].isArray() &&
+            !(*body)["sources"].empty() && (*body)["sources"].size() <= 10000;
+        std::filesystem::path folder;
+        if (!allow_folder(req, cb, complete ? (*body)["folder"].asString() : "", folder)) return;
+        if (!complete || !copier_) { error(cb, drogon::k400BadRequest, "sources and folder required"); return; }
+        std::vector<std::filesystem::path> sources;
+        const auto top = std::filesystem::weakly_canonical(root_);
+        for (const auto& item : (*body)["sources"])
+        {
+            std::filesystem::path source;
+            if (!item.isString() || !DirectoryBrowserController::resolve(root_, item.asString(), source) || source == top)
+            {
+                error(cb, drogon::k403Forbidden, "file access denied");
+                return;
+            }
+            if (!std::filesystem::is_directory(source) && !std::filesystem::is_regular_file(source))
+            {
+                error(cb, drogon::k404NotFound, "It is no longer there. Reload the page.");
+                return;
+            }
+            sources.push_back(std::move(source));
+        }
+        Json::Value result;
+        result["id"] = Json::UInt64(copier_->add(std::move(sources), folder));
+        cb(SharedControllerBase::create_json_response(result));
+    }
+
+    void copies(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb)
+    {
+        std::filesystem::path folder;
+        if (!allow_folder(req, cb, "", folder)) return;
+        static constexpr const char* states[] = {"waiting", "copying", "done", "cancelled"};
+        Json::Value result(Json::arrayValue);
+        if (copier_)
+            for (const auto& job : copier_->list())
+            {
+                Json::Value item;
+                item["id"] = Json::UInt64(job.id);
+                item["name"] = job.name;
+                const auto place = std::filesystem::path(job.folder).lexically_relative(folder);
+                item["folder"] = place == "." ? "" : place.generic_string();
+                item["items"] = Json::UInt64(job.items);
+                item["copied"] = Json::UInt64(job.copied);
+                item["total_bytes"] = Json::Int64(job.total);
+                item["done_bytes"] = Json::Int64(job.done);
+                item["rate"] = job.rate;
+                item["state"] = states[static_cast<int>(job.state)];
+                item["problems"] = Json::arrayValue;
+                for (const auto& problem : job.problems) item["problems"].append(problem);
+                result.append(item);
+            }
+        cb(SharedControllerBase::create_json_response(result));
+    }
+
+    // Stops one, or takes one that has ended off the list.
+    void cancel_copy(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb)
+    {
+        std::filesystem::path folder;
+        if (!allow_folder(req, cb, "", folder)) return;
+        const auto body = req->getJsonObject();
+        if (!body || !body->isObject() || !(*body)["id"].isUInt64()) { error(cb, drogon::k400BadRequest, "id required"); return; }
+        if (!copier_ || !copier_->cancel((*body)["id"].asUInt64())) { error(cb, drogon::k404NotFound, "This copy is no longer listed."); return; }
+        Json::Value result;
+        result["success"] = true;
         cb(SharedControllerBase::create_json_response(result));
     }
 
@@ -162,6 +238,7 @@ private:
     tf::application::TransferRepository& transfers_;
     tf::application::UserRepository& users_;
     tf::application::TransferScheduler* scheduler_;
+    tf::application::FileCopier* copier_;
 
     bool is_admin(const drogon::HttpRequestPtr& req)
     {
