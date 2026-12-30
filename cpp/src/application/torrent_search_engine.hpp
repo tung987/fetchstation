@@ -12,8 +12,8 @@ struct SearchResult
 {
     std::string name;
     std::string magnet_or_download_url;
-    int64_t size{0};
-    int seeds{0};
+    int64_t size{0};  // 0 if the site does not tell
+    int seeds{0};     // -1 if the site does not tell
     int peers{0};
     std::string engine_name;
 };

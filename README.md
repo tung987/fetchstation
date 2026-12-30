@@ -19,7 +19,7 @@ project, not maintained by the original authors.
   repair and unpacking.
 - Queue with limits, priorities, reordering, seeding rules and saved profiles.
 - Several links at once, `.torrent` and `.nzb` uploads, also by drag and drop.
-- Torrent search (TorrentClaw needs a free API key), RSS feeds and watched folders.
+- Torrent search on five sites (TorrentClaw needs a free API key), RSS feeds and watched folders.
 - Torrent creation.
 
 Some YouTube videos are [refused by YouTube](docs/installation.md#protocol-notes),

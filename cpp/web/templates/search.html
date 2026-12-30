@@ -49,9 +49,9 @@ searchForm.addEventListener('submit', async event => {
         for (const result of data.results) {
             const row = document.createElement('tr');
             addCell(row, result.name);
-            addCell(row, formatBytes(result.size));
-            addCell(row, result.seeds);
-            addCell(row, result.peers);
+            addCell(row, result.size ? formatBytes(result.size) : '—');
+            addCell(row, result.seeds ?? '—');
+            addCell(row, result.peers ?? '—');
             addCell(row, result.engine_name);
 
             const actions = document.createElement('td');

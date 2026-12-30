@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../application/torrent_search_engine.hpp"
+#include "../rss_feed_parser.hpp"
 #include <curl/curl.h>
 #include <json/json.h>
 #include <algorithm>
@@ -102,6 +103,42 @@ public:
         return results;
     }
 
+    // For sites that answer a search with an RSS feed of magnet links. They
+    // tell neither the size nor the number of seeds.
+    static std::vector<tf::application::SearchResult> parse_feed(const std::string& engine, const std::string& body)
+    {
+        if (body.find("<rss") == std::string::npos) throw std::runtime_error("Invalid torrent search response");
+        std::vector<tf::application::SearchResult> results;
+        for (const auto& item : RssFeedParser::parse(body, engine))
+        {
+            static constexpr std::string_view start = "magnet:?xt=urn:btih:";
+            const std::string_view link = item.enclosure_url;
+            if (item.title.empty() || !link.starts_with(start)) continue;
+            const auto hash = link.substr(start.size(), link.find('&') - start.size());
+            if ((hash.size() != 32 && hash.size() != 40) ||
+                !std::all_of(hash.begin(), hash.end(), [](unsigned char c) { return std::isalnum(c); })) continue;
+
+            // Some links have hundreds of trackers, and none has a name.
+            tf::application::SearchResult result;
+            result.magnet_or_download_url = magnet(std::string(hash), item.title);
+            for (auto at = link.find("&tr="); at != std::string_view::npos;)
+            {
+                const auto next = link.find('&', at + 1);
+                const auto tracker = link.substr(at, next == std::string_view::npos ? next : next - at);
+                if (result.magnet_or_download_url.size() + tracker.size() > 4000) break;
+                if (tracker.size() > 4 && result.magnet_or_download_url.find(tracker) == std::string::npos)
+                    result.magnet_or_download_url += tracker;
+                at = next == std::string_view::npos ? next : link.find("&tr=", next);
+            }
+            result.name = item.title;
+            result.seeds = result.peers = -1;
+            result.engine_name = engine;
+            results.push_back(std::move(result));
+            if (results.size() == 50) break;  // The newest
+        }
+        return results;
+    }
+
     std::vector<tf::application::SearchResult> search(const std::string& query) override
     {
         const auto key = key_ ? key_() : std::string();
@@ -125,6 +162,7 @@ public:
                 return bytes;
             });
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+        curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
         curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
         curl_easy_setopt(curl, CURLOPT_USERAGENT, "FetchStation/" FS_VERSION);
@@ -148,7 +186,7 @@ public:
             throw tf::application::SearchProblem("too many searches, try again in a minute");
         if (status != CURLE_OK || http_status != 200)
             throw std::runtime_error("Torrent search provider unavailable");
-        return parse(name_, body);
+        return body.starts_with('<') ? parse_feed(name_, body) : parse(name_, body);
     }
 
 private:
@@ -188,6 +226,8 @@ default_torrent_search_engines(std::function<std::string()> torrentclaw_key = {}
         "Torrents-CSV", "https://torrents-csv.com/service/search?size=50&q="));
     engines.push_back(std::make_unique<ApiTorrentSearchEngine>(
         "BitSearch", "https://bitsearch.eu/api/v1/search?q="));
+    engines.push_back(std::make_unique<ApiTorrentSearchEngine>(
+        "DMHY", "https://share.dmhy.org/topics/rss/rss.xml?keyword="));
     engines.push_back(std::make_unique<ApiTorrentSearchEngine>(
         "TorrentClaw", "https://torrentclaw.com/api/v1/search?availability=available&limit=20&q=",
         torrentclaw_key ? std::move(torrentclaw_key) : [] { return std::string(); }));

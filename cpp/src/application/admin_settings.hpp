@@ -135,7 +135,7 @@ public:
         else if (category == "search")
         {
             value["enabled_engines"] = Json::arrayValue;
-            for (const auto* name : {"The Pirate Bay", "Torrents-CSV", "BitSearch", "TorrentClaw"})
+            for (const auto* name : {"The Pirate Bay", "Torrents-CSV", "BitSearch", "DMHY", "TorrentClaw"})
                 value["enabled_engines"].append(name);
             value["engine_order"] = value["enabled_engines"];
             value["torrentclaw_key"] = "";

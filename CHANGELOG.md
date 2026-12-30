@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.12.0
+
+### Added
+
+- Torrent search on DMHY (share.dmhy.org), mostly for anime. It does not tell sizes or seeds, so those
+  show as "—". If search settings were saved before, turn it on under Administration, Search engines.
+
 ## 2.11.0
 
 ### Added

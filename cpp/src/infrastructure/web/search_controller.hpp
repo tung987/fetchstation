@@ -107,6 +107,12 @@ public:
                 return a.seeds > b.seeds;
             });
 
+        // Results without a number of seeds come last, but must not all be cut off.
+        const auto unknown = std::find_if(results.begin(), results.end(), [](const auto& result) { return result.seeds < 0; });
+        const auto known = unknown - results.begin();
+        const auto room = 50 - std::min<std::ptrdiff_t>(20, results.end() - unknown);
+        if (known > room) results.erase(results.begin() + room, unknown);
+
         Json::Value response;
         response["results"] = Json::arrayValue;
         response["failed_engines"] = failures;
@@ -119,8 +125,8 @@ public:
             item["name"] = result.name;
             item["magnet_or_download_url"] = result.magnet_or_download_url;
             item["size"] = Json::Int64(result.size);
-            item["seeds"] = result.seeds;
-            item["peers"] = result.peers;
+            item["seeds"] = result.seeds < 0 ? Json::Value() : Json::Value(result.seeds);
+            item["peers"] = result.peers < 0 ? Json::Value() : Json::Value(result.peers);
             item["engine_name"] = result.engine_name;
             response["results"].append(item);
         }

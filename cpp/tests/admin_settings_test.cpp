@@ -198,7 +198,7 @@ TEST(AdminSettings, SearchEngineConfigurationPersists)
     infrastructure::persistence::SqliteAdminSettingsRepository repository(database);
     application::AdminSettings settings(repository, infrastructure::AppConfig{});
 
-    ASSERT_EQ(settings.get("search")["enabled_engines"].size(), 4u);
+    ASSERT_EQ(settings.get("search")["enabled_engines"].size(), 5u);
     Json::Value changes;
     changes["enabled_engines"] = Json::arrayValue;
     changes["enabled_engines"].append("The Pirate Bay");
@@ -211,7 +211,7 @@ TEST(AdminSettings, SearchEngineConfigurationPersists)
     EXPECT_EQ(restarted.get("search")["engine_order"][0].asString(),
               "The Pirate Bay");
     restarted.reset("search");
-    EXPECT_EQ(restarted.get("search")["enabled_engines"].size(), 4u);
+    EXPECT_EQ(restarted.get("search")["enabled_engines"].size(), 5u);
 }
 
 
@@ -254,6 +254,33 @@ TEST(TorrentSearchParser, ReadsTheTorrentsOfEachTitle)
     EXPECT_THROW(infrastructure::engines::ApiTorrentSearchEngine::parse("TorrentClaw",
         R"({"total":1,"_notice":"Magnet links require a free API key.","results":[{"title":"Sintel","torrents":[{"rawTitle":"Sintel.mkv","seeders":1}]}]})"),
         application::SearchProblem);
+}
+
+TEST(TorrentSearchParser, ReadsFeedsOfMagnetLinks)
+{
+    // As DMHY answers: short hashes, no name in the link, a made-up length, and sometimes very many trackers
+    const std::string hash = "IVA75QZVNYL2I7KLTQM5UR2FVSU5U64F";
+    std::string many;
+    for (int i = 0; i < 900; ++i) many += "&amp;tr=http%3A%2F%2Ftracker" + std::to_string(i) + ".example%2Fannounce";
+    const auto item = [](const std::string& title, const std::string& link) {
+        return "<item><title><![CDATA[" + title + "]]></title><link>http://share.dmhy.org/topics/view/1.html</link>"
+               "<enclosure url=\"" + link + "\"  length=\"1\"  type=\"application/x-bittorrent\" ></enclosure></item>";
+    };
+    const auto results = infrastructure::engines::ApiTorrentSearchEngine::parse_feed("DMHY", "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel>" +
+        item("[字幕组] Big Buck Bunny & friends", "magnet:?xt=urn:btih:" + hash + "&amp;dn=&amp;tr=http%3A%2F%2Fopen.acgtracker.com%3A1096%2Fannounce") +
+        item("Many", "magnet:?xt=urn:btih:" + hash + "&amp;dn=" + many) +
+        item("No torrent", "https://example.com/file.zip") + item("Broken", "magnet:?xt=urn:btih:../../x&amp;dn=") + "</channel></rss>");
+    ASSERT_EQ(results.size(), 2u);
+    EXPECT_EQ(results[0].name, "[字幕组] Big Buck Bunny & friends");
+    EXPECT_TRUE(results[0].magnet_or_download_url.starts_with("magnet:?xt=urn:btih:" + hash + "&dn=%5B%E5%AD%97")) << results[0].magnet_or_download_url;
+    EXPECT_TRUE(results[0].magnet_or_download_url.ends_with("&tr=http%3A%2F%2Fopen.acgtracker.com%3A1096%2Fannounce")) << results[0].magnet_or_download_url;
+    EXPECT_EQ(results[0].size, 0);
+    EXPECT_EQ(results[0].seeds, -1);
+    EXPECT_LE(results[1].magnet_or_download_url.size(), 4000u);
+    EXPECT_NE(results[1].magnet_or_download_url.find("tracker0.example"), std::string::npos);
+
+    EXPECT_TRUE(infrastructure::engines::ApiTorrentSearchEngine::parse_feed("DMHY", "<rss><channel></channel></rss>").empty());
+    EXPECT_THROW(infrastructure::engines::ApiTorrentSearchEngine::parse_feed("DMHY", "<html>Busy</html>"), std::runtime_error);
 }
 
 TEST(TorrentSearchParser, OffersTorrentClawOnlyWithAKey)

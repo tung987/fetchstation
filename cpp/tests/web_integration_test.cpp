@@ -76,6 +76,12 @@ public:
     std::vector<tf::application::SearchResult> search(
         const std::string& query) override
     {
+        if (query == "many")
+        {
+            std::vector<tf::application::SearchResult> results(60, {"Known", "magnet:?xt=urn:btih:1", 1, 5, 1, "Mock"});
+            results.insert(results.end(), 30, {"Unknown", "magnet:?xt=urn:btih:2", 0, -1, -1, "Mock"});
+            return results;
+        }
         if (query != "ubuntu") return {};
         return {
             {"Ubuntu slow", "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
@@ -2379,6 +2385,21 @@ TEST_F(WebIntegrationTest, TorrentSearchApiReturnsMockResultsSortedBySeeds)
     EXPECT_EQ(json["results"][0]["name"].asString(), "Ubuntu fast");
     EXPECT_EQ(json["results"][0]["seeds"].asInt(), 100);
     EXPECT_EQ(json["results"][1]["name"].asString(), "Ubuntu slow");
+}
+
+TEST_F(WebIntegrationTest, TorrentSearchKeepsResultsWithoutSeeds)
+{
+    fixture_->login();
+    const auto response = http_post("/api/search", R"({"query":"many","engines":["Mock"]})", fixture_->session_cookie, fixture_->csrf_token);
+    ASSERT_EQ(response.status_code, 200) << response.body;
+    Json::Value json;
+    std::istringstream stream(response.body);
+    ASSERT_TRUE(Json::parseFromStream(Json::CharReaderBuilder(), stream, &json, nullptr));
+    ASSERT_EQ(json["results"].size(), 50u);
+    EXPECT_EQ(json["results"][29]["name"], "Known");
+    EXPECT_EQ(json["results"][30]["name"], "Unknown");
+    EXPECT_TRUE(json["results"][30]["seeds"].isNull());
+    EXPECT_TRUE(json["results"][30]["peers"].isNull());
 }
 
 TEST_F(WebIntegrationTest, TorrentSearchResultCanAddTransfer)
