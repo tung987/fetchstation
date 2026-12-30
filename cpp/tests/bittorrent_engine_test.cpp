@@ -213,6 +213,54 @@ TEST_F(TorrentTransfer, DoesNotSeedWhenToldNotTo)
     EXPECT_FALSE(engine.seeding("get"));
 }
 
+TEST_F(TorrentTransfer, StopsSeedingOnceTheRatioIsReached)
+{
+    LibTorrentEngine engine(bus, state.path);
+    ASSERT_EQ(download(engine), TransferStatus::Completed) << engine.error("get");
+    engine.set_limits("get", {.seed_ratio_limit = 0.5});  // Set while it is seeding
+    for (int i = 0; i < 5; ++i) engine.poll();
+    EXPECT_TRUE(engine.seeding("get")) << "nothing was uploaded yet";
+
+    TemporaryDirectory other;
+    LibTorrentEngine leecher(bus);
+    leecher.start(transfer("take", other.path));
+    leecher.connect_peer("take", "127.0.0.1", engine.listen_port());
+    EXPECT_TRUE(poll_until(engine, [&] { leecher.poll(); return !engine.seeding("get"); }));
+    EXPECT_GE(engine.stats("get")->uploaded_bytes, 1000000);
+    EXPECT_EQ(engine.status("get"), TransferStatus::Completed);
+    EXPECT_FALSE(engine.should_resume_seeding("get"));
+    EXPECT_TRUE(read_file(target.path / "shared.bin") == content);
+}
+
+TEST_F(TorrentTransfer, StopsSeedingWhenThatIsTurnedOff)
+{
+    {
+        LibTorrentEngine engine(bus, state.path);
+        ASSERT_EQ(download(engine), TransferStatus::Completed) << engine.error("get");
+        ASSERT_TRUE(engine.should_resume_seeding("get"));
+    }
+    // Turned off while the server was stopped
+    auto item = transfer("get", target.path);
+    item.status = TransferStatus::Completed;
+    {
+        LibTorrentEngine engine(bus, state.path);
+        engine.set_limits("get", {.seed_on_complete = false});
+        engine.start(item);
+        EXPECT_EQ(wait_for_end(engine, "get"), TransferStatus::Completed);
+        EXPECT_FALSE(engine.seeding("get"));
+        EXPECT_FALSE(engine.should_resume_seeding("get"));
+    }
+    // Turned off while it is seeding
+    LibTorrentEngine engine(bus, state.path);
+    engine.start(item);
+    ASSERT_TRUE(poll_until(engine, [&] { return engine.seeding("get"); }));
+    engine.set_limits("get", {.seed_on_complete = false});
+    engine.poll();
+    EXPECT_FALSE(engine.seeding("get"));
+    EXPECT_FALSE(engine.should_resume_seeding("get"));
+    EXPECT_TRUE(read_file(target.path / "shared.bin") == content);
+}
+
 TEST_F(TorrentTransfer, ContinuesSeedingAfterRestart)
 {
     {

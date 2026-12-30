@@ -949,6 +949,20 @@ TEST_F(SchedulerPolicyTest, AppliesDefaultAndPerTransferLimits)
     EXPECT_EQ(fetcher.limits["a"].max_download_rate, 7);
 }
 
+TEST_F(SchedulerPolicyTest, StopsSeedingAtTheServerRatioUnlessATransferHasItsOwn)
+{
+    scheduler.configure_policy({.default_limits = {.seed_ratio_limit = 1.5}});
+    add("a");
+    add("own");
+    scheduler.save_settings("own", {.seed_ratio_limit = 3});
+    scheduler.poll();
+    EXPECT_EQ(fetcher.limits["a"].seed_ratio_limit, 1.5);
+    EXPECT_EQ(fetcher.limits["own"].seed_ratio_limit, 3);
+    scheduler.configure_policy({.default_limits = {.seed_ratio_limit = 2}});  // Reaches those already active
+    EXPECT_EQ(fetcher.limits["a"].seed_ratio_limit, 2);
+    EXPECT_EQ(fetcher.limits["own"].seed_ratio_limit, 3);
+}
+
 TEST_F(SchedulerPolicyTest, RemovesCompletedTransfersWhenAsked)
 {
     add("a");

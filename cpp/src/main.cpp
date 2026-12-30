@@ -415,6 +415,7 @@ int main(int argc, char* argv[])
         policy.default_limits.max_download_rate = transfer["default_max_download_rate"].asInt();
         policy.default_limits.max_connections = transfer["default_max_connections"].asInt();
         policy.default_limits.seed_on_complete = control["seed_on_complete"].asBool();
+        policy.default_limits.seed_ratio_limit = control["seed_ratio_limit"].asDouble();
         const auto schedule = admin_settings.get("schedule");
         policy.schedule.enabled = schedule["schedule_enabled"].asBool();
         policy.schedule.from = tf::application::SpeedSchedule::parse_time(schedule["schedule_from"].asString()).value_or(0);

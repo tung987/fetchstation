@@ -42,6 +42,7 @@
     <button type="button" data-filter="paused" aria-pressed="false"{{^paused}} hidden{{/paused}}>Paused <small data-stat="paused">{{paused}}</small></button>
     <button type="button" data-filter="seeding" aria-pressed="false">Seeding <small data-stat="seeding">{{seeding}}</small></button>
   </div>
+  <button type="button" class="btn btn-sm" id="stop-all-seeding" onclick="stopAllSeeding()" hidden>Stop all seeding</button>
   <a href="/history" class="history-link">History: <span data-stat="completed" data-not-listed="{{finished_completed}}">{{completed}}</span> completed, <span data-stat="failed" data-not-listed="{{finished_failed}}">{{failed}}</span> failed</a>
   {{#listed}}
   <label class="select-all-label" data-column="select"><input type="checkbox" id="select-all"> Select all</label>

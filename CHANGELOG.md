@@ -2,6 +2,24 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.7.0
+
+### Added
+
+- **Stop seeding at ratio** under **Settings > Queue and seeding** ends seeding for every torrent
+  that has no ratio of its own, including those that are seeding now. It is off at first.
+- **Stop all seeding** above the list on the Transfers page.
+
+### Changed
+
+- A ratio of 0 in a transfer or a profile now means the server setting instead of no limit.
+- Turning off seeding in the settings also ends torrents that are seeding already.
+
+### Fixed
+
+- **Stop Selected** did nothing for torrents that were seeding.
+- The list still said that a torrent was seeding after that had ended by itself.
+
 ## 2.6.0
 
 ### Added

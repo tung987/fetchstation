@@ -415,6 +415,22 @@ def run_tests():
         folder = row.locator("a.main-action")
         log("A finished torrent offers its folder", folder.inner_text() == "Open folder" and folder.get_attribute("href").startswith("/dir"),
             folder.get_attribute("href"))
+
+        # Seeding is ended, not paused. The requests are only recorded here.
+        ended = []
+        page.route("**/api/transfers/*/*", lambda route: (ended.append(route.request.url.rsplit("/", 1)[1]), route.fulfill(json={}))
+                   if route.request.method == "POST" else route.continue_())
+        row.locator(".transfer-check").check()
+        with page.expect_navigation(): page.click("#bulk-bar .btn-warning")
+        page.wait_for_load_state("networkidle")
+        log("Stop Selected ends seeding", ended == ["cancel"], str(ended))
+        log("Stop all seeding is hidden when nothing seeds", not page.locator("#stop-all-seeding").is_visible())
+        page.evaluate("id => updateTransferRow(id, 'seeding')", row.get_attribute("data-transfer-id"))
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_navigation(): page.click("#stop-all-seeding")
+        page.wait_for_load_state("networkidle")
+        log("Stop all seeding ends it", ended == ["cancel", "cancel"], str(ended))
+        page.unroute("**/api/transfers/*/*")
         page.reload()
         page.wait_for_load_state("networkidle")
 
@@ -682,6 +698,20 @@ def run_tests():
             names = page.evaluate("document.body.innerHTML")
             log(f"Settings show {section}", all(field in names for field in fields))
             screenshot(page, f"settings-{section}")
+
+        page.goto(f"{BASE}/admin/settings#control")
+        page.fill("#setting-seed_ratio_limit", "1.5")
+        page.click("#settings-save")
+        page.locator("#admin-settings-status.success").wait_for()
+        page.reload()
+        page.locator("#setting-seed_ratio_limit").wait_for()
+        log("A ratio to stop seeding at can be set", page.input_value("#setting-seed_ratio_limit") == "1.5")
+        screenshot(page, "settings-control")
+        page.fill("#setting-seed_ratio_limit", "0")
+        page.click("#settings-save")
+        page.locator("#admin-settings-status.success").wait_for()
+        r = api_call(page, "GET", "/api/admin/settings/control")
+        log("0 turns that ratio off", r["body"].get("seed_ratio_limit") == 0)
 
         # ================================================================
         # SECTION 10: STATIC ASSETS

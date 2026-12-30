@@ -339,6 +339,12 @@ async function transferControl(transferId, action) {
     }
 }
 
+async function stopAllSeeding() {
+    const ids = Array.from(document.querySelectorAll('#dashboard-transfers .transfer-row[data-status="seeding"]'), row => row.dataset.transferId);
+    if (!ids.length || !confirm(`Stop seeding ${ids.length === 1 ? 'this torrent' : `all ${ids.length} torrents`}? The files stay.`)) return;
+    await changeTransfers(ids, () => '/cancel');
+}
+
 async function stopSeeding(transferId) {
     try {
         const response = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/cancel`,
@@ -571,6 +577,7 @@ function updateStatsBar() {
         value.textContent = counts[value.dataset.stat] + Number(value.dataset.notListed || 0);
     for (const status of ['queued', 'paused'])
         bar.querySelector(`[data-filter="${status}"]`).hidden = !counts[status] && transferFilter() !== status;
+    document.getElementById('stop-all-seeding').hidden = !counts.seeding;
 }
 
 async function loadTransferProfiles() {
@@ -1280,6 +1287,9 @@ async function refreshDashboardStats(transferId) {
     if (!document.getElementById('dashboard-transfers')) return;
     try {
         const response = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/stats`);
+        // Seeding ended by itself, such as at its ratio
+        if (response.status === 404 && Array.from(document.querySelectorAll('#dashboard-transfers .transfer-row[data-status="seeding"]'))
+            .some(row => row.dataset.transferId === String(transferId))) updateTransferRow(transferId, 'completed');
         if (!response.ok) return;
         updateDashboardStats(transferId, await response.json());
         window.lastDashboardRefresh = new Date().toLocaleTimeString();
@@ -1324,7 +1334,9 @@ function updateBulkBar() {
     all.indeterminate = checked > 0 && checked < checks.length;
 }
 async function bulkTransferAction(action) {
-    const ids = selectedTransferIds();
+    const seeding = id => document.querySelector(`#dashboard-transfers tr[data-transfer-id="${CSS.escape(id)}"]`)?.dataset.status === 'seeding';
+    // A torrent that is seeding has nothing left to start
+    const ids = selectedTransferIds().filter(id => action !== 'resume' || !seeding(id));
     if (!ids.length) return;
     let path = '/' + action;
     if (action === 'delete') {
@@ -1332,8 +1344,13 @@ async function bulkTransferAction(action) {
         if (!choice) return;
         path = `/delete?keep_data=${choice === 'keep'}`;
     }
+    // Seeding cannot be paused, only ended
+    await changeTransfers(ids, id => action === 'pause' && seeding(id) ? '/cancel' : path);
+}
+
+async function changeTransfers(ids, path) {
     const results = await Promise.allSettled(ids.map(async id => {
-        const response = await fetch(`/api/transfers/${encodeURIComponent(id)}${path}`,
+        const response = await fetch(`/api/transfers/${encodeURIComponent(id)}${path(id)}`,
             { method: 'POST', headers: { 'X-FS-CSRF': getCsrfToken() } });
         if (!response.ok) throw new Error(`${id}: HTTP ${response.status}`);
     }));

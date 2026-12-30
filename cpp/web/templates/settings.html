@@ -60,8 +60,9 @@ const SECTIONS = {
     process_names: {label: 'Helper programs', help: 'Shown in the Monitor when they run. One name per line.'}}},
   control: {icon: '🚦', title: 'Queue and seeding', text: 'What happens before and after a download.', fields: {
     queue_enabled: {label: 'Use the queue', help: 'When off, transfers start without waiting for a free slot.'},
-    seed_on_complete: {label: 'Seed finished torrents', help: 'Keep sharing after the download is complete.'},
-    completion_action: {label: 'When a transfer finishes', choices: {none: 'Do nothing more', stop_seeding: 'Do not seed it', remove: 'Remove it from the list, keep the files'}}}},
+    seed_on_complete: {label: 'Seed finished torrents', help: 'Keep sharing after the download is complete. Turning this off also ends torrents that are seeding now.'},
+    seed_ratio_limit: {label: 'Stop seeding at ratio', type: 'decimal', max: 1000, help: '1 means as much was uploaded as the size of the torrent. 0 means no limit. Also ends torrents that are seeding now, unless they have their own ratio.'},
+    completion_action: {label: 'When a transfer finishes', help: 'Both “Do not seed it” and “Remove it” also end torrents that are seeding now.', choices: {none: 'Do nothing more', stop_seeding: 'Do not seed it', remove: 'Remove it from the list, keep the files'}}}},
   schedule: {icon: '🕒', title: 'Speed schedule', text: 'Slower during some hours, full speed for the rest. See the clock of the server under About.', fields: {
     schedule_enabled: {label: 'Use the schedule'},
     schedule_days: {label: 'Days', type: 'checks', choices: {mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday'}},
@@ -207,6 +208,7 @@ function editor(key, value, field, all) {
   if (typeof value !== 'number') return [input, () => input.value.trim()];
   const rate = field.type === 'rate';
   if (rate) { input.value = +(value / 1024).toFixed(3); input.step = 'any'; }
+  if (field.type === 'decimal') input.step = 'any';
   input.min = field.min ?? 0;
   if (field.max) input.max = field.max;
   input.required = true;

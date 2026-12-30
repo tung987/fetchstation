@@ -507,7 +507,8 @@ private:
             const auto limits = limits_.find(id);
             const double ratio = limits == limits_.end() ? 0 : limits->second.seed_ratio_limit;
             const double size = static_cast<double>(std::max(current.all_time_download, current.total_wanted));
-            if (ratio > 0 && size > 0 && current.all_time_upload >= ratio * size) stop_seeding(id);
+            const bool unwanted = limits != limits_.end() && !limits->second.seed_on_complete;  // Turned off meanwhile
+            if (unwanted || (ratio > 0 && size > 0 && current.all_time_upload >= ratio * size)) stop_seeding(id);
         }
         else if (finished && torrent.status == Status::Running)
         {
@@ -515,7 +516,12 @@ private:
             request_save(torrent);
             const auto limits = limits_.find(id);
             torrent.seeding = limits == limits_.end() || limits->second.seed_on_complete;
-            if (!torrent.seeding) torrent.handle.pause();
+            std::error_code ignored;
+            if (!torrent.seeding)
+            {
+                torrent.handle.pause();
+                if (!state_directory_.empty()) std::filesystem::remove(state_file(id, ".seeding"), ignored);
+            }
             else if (!state_directory_.empty()) std::ofstream(state_file(id, ".seeding"));
             if (!torrent.completed) publish(id, Event::Completed);
             torrent.completed = true;

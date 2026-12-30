@@ -96,6 +96,16 @@ TEST(AdminSettings, RefusesValuesThatCannotWork)
     EXPECT_FALSE(accepts("notify", "telegram_token", "1/../x"));
     EXPECT_FALSE(accepts("notify", "ntfy_token", "a\r\nX: y"));
     EXPECT_FALSE(accepts("backup", "backup_keep", 0));
+    EXPECT_EQ(settings.get("control")["seed_ratio_limit"].asDouble(), 0) << "no limit until one is chosen";
+    for (const double ratio : {1.5, 2.0, 0.0, 1000.0})
+    {
+        EXPECT_TRUE(accepts("control", "seed_ratio_limit", ratio)) << ratio;
+        EXPECT_EQ(settings.get("control")["seed_ratio_limit"].asDouble(), ratio);
+    }
+    EXPECT_TRUE(accepts("control", "seed_ratio_limit", 1));
+    for (const Json::Value& ratio : {Json::Value(-1), Json::Value(-0.5), Json::Value(1000.5), Json::Value("1"), Json::Value(true), Json::Value()})
+        EXPECT_FALSE(accepts("control", "seed_ratio_limit", ratio)) << ratio;
+    EXPECT_EQ(settings.get("control")["seed_ratio_limit"].asDouble(), 1);
     EXPECT_TRUE(accepts("notify", "discord_url", "https://discord.com/api/webhooks/1/a_B-c"));
     EXPECT_FALSE(accepts("notify", "discord_url", "http://discord.com/api/webhooks/1/a"));
     EXPECT_TRUE(accepts("notify", "whatsapp_to", "491701234567"));

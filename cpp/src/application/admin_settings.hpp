@@ -55,6 +55,7 @@ public:
             value["queue_enabled"] = true;
             value["completion_action"] = "none";
             value["seed_on_complete"] = true;
+            value["seed_ratio_limit"] = 0.0;
         }
         else if (category == "schedule")
         {
@@ -226,6 +227,7 @@ private:
     {
         if (key == "schedule_from" || key == "schedule_to") return SpeedSchedule::parse_time(value.asString()).has_value();
         if (key == "backup_interval_hours" || key == "backup_keep") return value.asInt() >= 1;
+        if (key == "seed_ratio_limit") return value.asDouble() <= 1000;
         if (key == "usenet_port") return value.asInt() >= 1 && value.asInt() <= 65535;
         if (key == "usenet_connections") return value.asInt() >= 1 && value.asInt() <= 50;
         if (key == "ed2k_upload_slots") return value.asInt() >= 1 && value.asInt() <= 20;
@@ -250,6 +252,8 @@ private:
     static bool valid_type(const Json::Value& expected, const Json::Value& actual)
     {
         if (expected.isBool()) return actual.isBool();
+        // Checked first, since jsoncpp also calls 0.0 an integer.
+        if (expected.type() == Json::realValue) return actual.isNumeric() && actual.asDouble() >= 0;
         if (expected.isInt()) return actual.isInt() && actual.asInt() >= 0;
         if (expected.isString()) return actual.isString();
         if (expected.isArray())
