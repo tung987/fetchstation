@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.9.2
+
+### Changed
+
+- Addresses that do not exist show a page of FetchStation with a way back, and API routes answer
+  in JSON. The page before named the web framework and its version.
+- The sign-in page no longer shows the version of FetchStation.
+
 ## 2.9.1
 
 Security fixes. Everyone should update, above all servers with several accounts.

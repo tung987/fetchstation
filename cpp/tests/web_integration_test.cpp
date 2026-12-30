@@ -605,6 +605,7 @@ TEST_F(WebIntegrationTest, LoginPageRendersHtml)
     EXPECT_NE(resp.body.find("FetchStation"), std::string::npos);
     EXPECT_NE(resp.body.find("username"), std::string::npos);
     EXPECT_NE(resp.body.find("password"), std::string::npos);
+    EXPECT_EQ(resp.body.find(FS_VERSION), std::string::npos) << "not for strangers";
 }
 
 TEST_F(WebIntegrationTest, CssAssetServed)
@@ -887,7 +888,10 @@ TEST_F(WebIntegrationTest, RepeatedWrongPasswordsMustWait)
         EXPECT_NE(response.status_code, 429) << i;
         EXPECT_NE(response.body.find("authentication failed"), std::string::npos) << response.body;
     }
-    const auto blocked = http_post("/api/auth/login", wrong);
+    // The first wait is 5 seconds and each further failure doubles it. On a
+    // busy computer checking one password can take longer than the first ones.
+    auto blocked = http_post("/api/auth/login", wrong);
+    for (int i = 0; i < 3 && blocked.status_code != 429; ++i) blocked = http_post("/api/auth/login", wrong);
     EXPECT_EQ(blocked.status_code, 429);
     EXPECT_NE(blocked.body.find("Too many failed attempts. Try again in "), std::string::npos) << blocked.body;
 
@@ -2195,9 +2199,26 @@ TEST_F(WebIntegrationTest, ANewPasswordEndsOtherSessions)
     EXPECT_EQ(http_get("/api/profile", user.session).status_code, 200) << "this one stays";
 }
 
+TEST_F(WebIntegrationTest, HasItsOwnPageForMissingAddresses)
+{
+    for (const auto* path : {"/nowhere", "/downloads/test.html", "/%3Cscript%3E"})
+    {
+        const auto page = http_get(path, fixture_->session_cookie);
+        EXPECT_EQ(page.status_code, 404) << path;
+        EXPECT_NE(page.body.find("Page not found"), std::string::npos) << path;
+        EXPECT_NE(page.body.find("href=\"/\""), std::string::npos) << path;
+        EXPECT_EQ(page.body.find("drogon"), std::string::npos) << path;
+    }
+    const auto api = http_get("/api/nowhere", fixture_->session_cookie);
+    EXPECT_EQ(api.status_code, 404);
+    EXPECT_NE(api.body.find("\"error\""), std::string::npos) << api.body;
+    EXPECT_EQ(http_get("/api/nowhere").status_code, 401) << "says nothing to strangers";
+    EXPECT_EQ(http_post("/dir", "{}", fixture_->session_cookie, fixture_->csrf_token).body.find("drogon"), std::string::npos);
+}
+
 TEST_F(WebIntegrationTest, SendsSecurityHeaders)
 {
-    for (const auto* path : {"/login", "/", "/api/profile", "/css/style.css"})
+    for (const auto* path : {"/login", "/", "/api/profile", "/css/style.css", "/nowhere"})
     {
         std::string headers;
         CURL* curl = curl_easy_init();

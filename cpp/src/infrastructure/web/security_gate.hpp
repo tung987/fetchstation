@@ -35,6 +35,9 @@ public:
         // included, as pages of this site. Everything has a controller here.
         drogon::app().setDocumentRoot("/dev/null").setFileTypes({}).setImplicitPageEnable(false);
         drogon::app().enableServerHeader(false);
+        drogon::app().setCustomErrorHandler([](drogon::HttpStatusCode code, const drogon::HttpRequestPtr& request) {
+            return error_page(code, request);
+        });
 
         drogon::app().registerPreRoutingAdvice(
             [&auth_service, https_port](const drogon::HttpRequestPtr& request,
@@ -102,6 +105,28 @@ private:
         {"X-Frame-Options", "DENY"},
         {"X-Content-Type-Options", "nosniff"},
         {"Referrer-Policy", "same-origin"}}};
+
+    // Instead of Drogon's own page, which names its version. The advice that
+    // adds the headers does not run for these.
+    static drogon::HttpResponsePtr error_page(drogon::HttpStatusCode code, const drogon::HttpRequestPtr& request)
+    {
+        const bool missing = code == drogon::k404NotFound;
+        drogon::HttpResponsePtr response;
+        if (request && request->path().starts_with("/api/"))
+            response = refuse(code, missing ? "not found" : "the server could not answer this request");
+        else
+        {
+            Json::Value data;
+            data["heading"] = missing ? "Page not found" : "Something went wrong";
+            data["text"] = missing ? "There is nothing at this address." :
+                "The server could not answer this request (error " + std::to_string(static_cast<int>(code)) + ").";
+            response = SharedControllerBase::create_response(TemplateEngine::base_template(
+                "FetchStation - " + data["heading"].asString(), TemplateEngine::render("error", data)));
+            response->setStatusCode(code);
+        }
+        for (const auto& [name, value] : kHeaders) response->addHeader(name, value);
+        return response;
+    }
 
     // Health checks stay on HTTP. A reverse proxy says itself that it uses HTTPS.
     static drogon::HttpResponsePtr require_https(const drogon::HttpRequestPtr& request, int https_port)

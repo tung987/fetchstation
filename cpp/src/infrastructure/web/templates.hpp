@@ -77,7 +77,6 @@ public:
         Json::Value data;
         data["username_placeholder"] = username_placeholder;
         data["password_placeholder"] = password_placeholder;
-        data["version"] = version;
         return base_template("FetchStation — Login", render("login", data));
     }
 
