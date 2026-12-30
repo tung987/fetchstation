@@ -53,16 +53,6 @@ addEventListener('message', event => {
     input.value = event.data.path;
 });
 
-const explain = {
-  'destination exists': 'There is already a file with that name.',
-  'destination denied': 'Choose a folder inside Downloads.',
-  'extraction destination denied': 'You cannot extract to that folder.',
-  'destination directory missing': 'That folder does not exist.',
-  'unsupported archive or destination': 'That folder does not exist.',
-  'invalid filename': 'A name cannot contain a slash.',
-  'archive extraction failed or contains unsafe entries': 'The archive is damaged or unsafe, or some of its files are already in that folder.'
-};
-
 $('tool-form').addEventListener('submit', async event => {
   event.preventDefault();
   const value = input.value.trim().replace(action === 'rename' ? /$^/ : /\/+$/, '');
@@ -76,7 +66,7 @@ $('tool-form').addEventListener('submit', async event => {
       body: JSON.stringify(data)
     });
     const body = await response.json();
-    if (!response.ok) throw Error(explain[body.error] || body.error || 'The server refused.');
+    if (!response.ok) throw Error(body.error || 'The server refused.');
     // Show the folder where the result is.
     const folder = action === 'uncomp' ? body.path : body.path.slice(0, body.path.lastIndexOf('/'));
     sessionStorage.setItem('tf-files-message', {rename: 'Renamed to ' + value, move: 'Moved ' + name, uncomp: 'Extracted ' + name}[action]);

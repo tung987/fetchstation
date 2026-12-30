@@ -1,6 +1,7 @@
 {{> file_icons}}
 <div class="page-header">
   <h1>Files</h1>
+  {{#can_manage}}<button type="button" class="btn" id="new-folder">New folder</button>{{/can_manage}}
   <input type="search" class="list-filter" id="file-filter" placeholder="Filter this folder" aria-label="Filter this folder" autocomplete="off">
 </div>
 
@@ -9,6 +10,14 @@
   <button type="button" class="btn btn-primary" id="select-directory">Use this folder</button>
 </div>
 
+{{#can_manage}}
+<div class="bulk-bar file-bulk" id="file-bulk" role="group" aria-label="Selected files">
+  <span id="file-count" role="status"></span>
+  <button type="button" class="btn btn-sm" id="move-selected">Move…</button>
+  <button type="button" class="btn btn-danger-outline btn-sm" id="delete-selected">Delete…</button>
+  <button type="button" class="btn btn-ghost btn-sm" id="clear-selected">Clear</button>
+</div>
+{{/can_manage}}
 <section class="card list-card">
   <header>
     <nav aria-label="Breadcrumb">
@@ -21,17 +30,19 @@
   </header>
   <table class="list-table" id="files">
     <thead><tr>
+      {{#can_manage}}<th class="pick"><input type="checkbox" id="pick-all" aria-label="Select all"></th>{{/can_manage}}
       <th aria-sort="ascending"><button type="button" class="sort" data-sort="name">Name</button></th>
       <th class="number"><button type="button" class="sort" data-sort="bytes">Size</button></th>
       <th class="when"><button type="button" class="sort" data-sort="modified">Modified</button></th>
       <th><span class="visually-hidden">Actions</span></th>
     </tr></thead>
     {{#has_parent}}
-    <tbody><tr class="up"><td colspan="4"><a class="item-name" href="/dir{{#parent}}?path={{parent}}{{/parent}}"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg><span>Parent folder</span></a></td></tr></tbody>
+    <tbody><tr class="up"><td colspan="{{#can_manage}}5{{/can_manage}}{{^can_manage}}4{{/can_manage}}"><a class="item-name" href="/dir{{#parent}}?path={{parent}}{{/parent}}"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg><span>Parent folder</span></a></td></tr></tbody>
     {{/has_parent}}
     <tbody id="file-rows">
     {{#entries}}
-      <tr data-name="{{name}}" data-bytes="{{bytes}}" data-modified="{{modified_at}}"{{#is_folder}} data-folder{{/is_folder}}{{^is_folder}} data-path="{{path}}" data-kind="{{kind}}"{{/is_folder}}>
+      <tr data-name="{{name}}" data-item="{{path}}" data-bytes="{{bytes}}" data-modified="{{modified_at}}"{{#is_folder}} data-folder{{/is_folder}}{{^is_folder}} data-path="{{path}}" data-kind="{{kind}}"{{/is_folder}}>
+        {{#can_manage}}<td class="pick"><input type="checkbox" aria-label="Select {{name}}"></td>{{/can_manage}}
         <td>
           <div class="item-name">
             <svg class="icon icon-{{kind}}" aria-hidden="true"><use href="#icon-{{kind}}"/></svg>
@@ -54,10 +65,10 @@
             {{#is_nfo}}<a href="/tools/nfo?file={{path}}">View NFO</a>{{/is_nfo}}
             {{#is_sfv}}<button type="button" class="menu-item" data-check="{{path}}">Check files</button>{{/is_sfv}}
             {{#is_archive}}<a href="/tools/uncomp?file={{path}}">Extract…</a>{{/is_archive}}
-            <a href="/tools/rename?file={{path}}">Rename…</a>
-            <a href="/tools/move?file={{path}}">Move…</a>
             {{/is_folder}}
-            <button type="button" class="menu-item danger" data-delete="{{path}}">Delete…</button>
+            <button type="button" class="menu-item" data-rename>Rename…</button>
+            <button type="button" class="menu-item" data-move>Move…</button>
+            <button type="button" class="menu-item danger" data-delete>Delete…</button>
           </div>
           {{/can_manage}}
         </td>
@@ -90,7 +101,56 @@
   <form method="dialog"><button class="btn">Close</button></form>
 </dialog>
 
+{{#can_manage}}
+<dialog id="move-dialog" class="check-dialog move-dialog" aria-labelledby="move-title">
+  <h2 id="move-title"></h2>
+  <nav class="move-path" id="move-path" aria-label="Folder to move to"></nav>
+  <ul id="move-folders" aria-label="Folders"></ul>
+  <p class="dialog-error" id="move-error" role="alert" hidden></p>
+  <div class="dialog-buttons">
+    <button type="button" class="btn btn-ghost" id="move-new">New folder</button>
+    <button type="button" class="btn" data-close>Cancel</button>
+    <button type="button" class="btn btn-primary" id="move-here">Move here</button>
+  </div>
+</dialog>
+<dialog id="name-dialog" class="check-dialog" aria-labelledby="name-title">
+  <form id="name-form">
+    <h2 id="name-title"></h2>
+    <input id="name-input" aria-labelledby="name-title" required autocomplete="off" spellcheck="false">
+    <p class="dialog-error" id="name-error" role="alert" hidden></p>
+    <div class="dialog-buttons">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn btn-primary" id="name-save"></button>
+    </div>
+  </form>
+</dialog>
+{{/can_manage}}
+
 <style>
+#new-folder{margin-left:auto}
+.file-bulk{margin-bottom:var(--tf-space-3);font-size:.875rem}
+.list-table .pick{width:44px;padding-right:0}
+.pick input{width:18px;height:18px;margin:0;vertical-align:middle;cursor:pointer}
+.list-table tr:has(.pick input:checked) td{background:var(--tf-accent-soft)}
+.check-dialog form{max-width:none;margin:0}
+.check-dialog #name-form{text-align:left}
+#name-title{overflow-wrap:anywhere}
+.check-dialog #name-input{width:100%;margin:0}
+.dialog-error{margin:var(--tf-space-3) 0 0;padding:var(--tf-space-2) var(--tf-space-3);border-radius:var(--tf-radius-md);background:var(--tf-danger-soft);color:var(--tf-danger-ink);text-align:left;overflow-wrap:anywhere}
+.dialog-buttons{display:flex;justify-content:flex-end;gap:var(--tf-space-2);margin-top:var(--tf-space-5)}
+.dialog-buttons .btn{margin:0}
+#move-new{margin-right:auto}
+.move-dialog h2{overflow-wrap:anywhere}
+.move-dialog .move-path{display:flex;flex-wrap:wrap;margin:0 0 var(--tf-space-2)}
+.move-path button{padding:var(--tf-space-1) 0;border:0;background:none;color:var(--tf-accent-ink);font:inherit;font-weight:600;overflow-wrap:anywhere;cursor:pointer}
+.move-path button:last-child{color:var(--tf-text)}
+.move-path button+button::before{content:"/";margin:0 var(--tf-space-2);font-weight:400;color:var(--tf-text-muted)}
+.check-dialog #move-folders{height:min(320px,45vh);margin:0;border-block:1px solid var(--tf-border)}
+.check-dialog #move-folders li{padding:0;border:0}
+#move-folders button{display:flex;align-items:center;justify-content:flex-start;gap:var(--tf-space-3);width:100%;min-height:44px;padding:var(--tf-space-2);border:0;border-radius:6px;background:none;color:inherit;font:inherit;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+#move-folders button:hover:not(:disabled){background:var(--tf-bg-hover)}
+#move-folders button:disabled{opacity:.5;cursor:default}
+#move-folders p{margin:var(--tf-space-4) 0;color:var(--tf-text-muted)}
 .folder-picker{display:flex;align-items:center;justify-content:space-between;gap:var(--tf-space-4);margin-bottom:var(--tf-space-4);padding:var(--tf-space-3) var(--tf-space-5);background:var(--tf-accent-soft);color:var(--tf-accent-ink);border-radius:var(--tf-radius-lg)}
 .folder-picker .btn{flex-shrink:0}
 .main-content .list-card nav{margin:0;min-width:0}
@@ -173,7 +233,11 @@ document.querySelectorAll('[data-sort]').forEach(button => button.addEventListen
 
 $('file-filter').addEventListener('input', event => {
   const wanted = event.target.value.trim().toLowerCase();
-  for (const row of rows) row.hidden = !row.dataset.name.toLowerCase().includes(wanted);
+  for (const row of rows) {
+    row.hidden = !row.dataset.name.toLowerCase().includes(wanted);
+    if (row.hidden && pick(row)) pick(row).checked = false;  // Nothing unseen is moved or deleted
+  }
+  showPicked();
   $('files-empty').hidden = rows.some(row => !row.hidden);
   $('files-empty').textContent = rows.length ? 'No names match.' : 'This folder is empty.';
 });
@@ -192,16 +256,149 @@ const closeMenu = () => document.querySelector('.file-menu:popover-open')?.hideP
 addEventListener('scroll', closeMenu, {passive: true});
 addEventListener('resize', closeMenu);
 
-document.querySelectorAll('[data-delete]').forEach(button => button.addEventListener('click', async () => {
-  const row = button.closest('tr'), folder = 'folder' in row.dataset;
-  closeMenu();
-  if (!confirm(`Delete “${row.dataset.name}”${folder ? ' and everything in it' : ''}? This cannot be undone.`)) return;
-  try {
-    await post('/api/files/delete', {path: decodeURIComponent(button.dataset.delete), recursive: folder});
-    sessionStorage.setItem('tf-files-message', `Deleted ${row.dataset.name}`);
+// ---- Change files: rename, move, new folder and delete. The paths are relative to Downloads.
+const here = {{json here}};
+const pathOf = row => decodeURIComponent(row.dataset.item);
+const isFolder = row => 'folder' in row.dataset;
+const nameAll = items => items.length === 1 ? `“${items[0].dataset.name}”` : `${items.length} items`;
+const join = (folder, name) => folder ? `${folder}/${name}` : name;
+const pick = row => row.querySelector('.pick input');
+const picked = () => rows.filter(row => pick(row)?.checked);
+
+function showPicked() {
+  if (!$('file-bulk')) return;
+  const count = picked().length, visible = rows.filter(row => !row.hidden);
+  $('file-bulk').classList.toggle('visible', count > 0);
+  $('file-count').textContent = count ? `${count} selected` : '';
+  $('pick-all').checked = count > 0 && count === visible.length;
+  $('pick-all').indeterminate = count > 0 && count < visible.length;
+}
+
+function showError(box, text) { box.textContent = text; box.hidden = !text; }
+
+// Does it for each item, one after another. Shows the list again if anything changed.
+async function forEach(items, work, done, failed) {
+  const problems = [];
+  for (const row of items) {
+    try { await work(row); }
+    catch (error) { problems.push(items.length > 1 ? `${row.dataset.name}: ${error.message}` : error.message); }
+  }
+  if (!problems.length) sessionStorage.setItem('tf-files-message', done);
+  else if (problems.length === items.length) { failed(problems[0] + (problems.length > 1 ? ` (and ${problems.length - 1} more)` : '')); return; }
+  else sessionStorage.setItem('tf-files-error', `${items.length - problems.length} of ${items.length} done. ${problems.join(' ')}`);
+  location.reload();
+}
+
+async function remove(items) {
+  const folders = items.some(isFolder);
+  if (!confirm(`Delete ${nameAll(items)}${folders ? ' and everything in ' + (items.length === 1 ? 'it' : 'the folders') : ''}? This cannot be undone.`)) return;
+  await forEach(items, row => post('/api/files/delete', {path: pathOf(row), recursive: isFolder(row)}),
+    `Deleted ${nameAll(items)}`, text => showToast('Could not delete it. ' + text, 'error'));
+}
+
+// Asks for a name. `work` gets it, and its error is shown below the name.
+let useName = null;
+function askName(title, button, name, work) {
+  $('name-title').textContent = title;
+  $('name-save').textContent = button;
+  $('name-input').value = name;
+  showError($('name-error'), '');
+  useName = work;
+  $('name-dialog').showModal();
+  $('name-input').focus();
+}
+function rename(row) {
+  const old = row.dataset.name;
+  askName(`Rename “${old}”`, 'Rename', old, async name => {
+    if (name === old) return;
+    await post('/api/tools/rename', {transfer: '', source: pathOf(row), new_name: name});
+    sessionStorage.setItem('tf-files-message', 'Renamed to ' + name);
     location.reload();
-  } catch (error) { showToast(`Could not delete ${row.dataset.name}: ${error.message}`, 'error'); }
-}));
+  });
+  const dot = old.lastIndexOf('.');  // The ending usually stays
+  $('name-input').setSelectionRange(0, dot > 0 && !isFolder(row) ? dot : old.length);
+}
+
+let moving = [], openFolder = here;
+async function showFolder(folder) {
+  let folders;
+  try {
+    const response = await fetch('/api/tools/folders?path=' + encodeURIComponent(folder)), result = await response.json();
+    if (!response.ok) throw Error(result.error);
+    folders = result.folders.sort(names.compare);
+  } catch (error) { showError($('move-error'), error.message); return; }
+  openFolder = folder;
+  showError($('move-error'), '');
+  const step = (text, target) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = text;
+    button.addEventListener('click', () => showFolder(target));
+    return button;
+  };
+  const parts = folder ? folder.split('/') : [];
+  $('move-path').replaceChildren(step('Downloads', ''), ...parts.map((part, i) => step(part, parts.slice(0, i + 1).join('/'))));
+  const taken = moving.filter(isFolder).map(pathOf);
+  $('move-folders').replaceChildren(...folders.map(name => {
+    const line = document.createElement('li'), button = step(name, join(folder, name));
+    button.insertAdjacentHTML('afterbegin', '<svg class="icon icon-folder" aria-hidden="true"><use href="#icon-folder"/></svg>');
+    button.disabled = taken.includes(join(folder, name));  // Not into itself
+    line.append(button);
+    return line;
+  }));
+  if (!folders.length) {
+    const note = document.createElement('p');
+    note.textContent = 'No folders in here.';
+    $('move-folders').append(note);
+  }
+  $('move-here').disabled = folder === here;
+  $('move-here').title = folder === here ? 'Already in this folder' : '';
+}
+async function move(items) {
+  moving = items;
+  $('move-title').textContent = `Move ${nameAll(items)}`;
+  await showFolder(here);
+  $('move-dialog').showModal();
+}
+
+if ($('file-bulk')) {
+  $('files').addEventListener('change', event => {
+    if (event.target.id === 'pick-all') for (const row of rows) if (!row.hidden) pick(row).checked = event.target.checked;
+    showPicked();
+  });
+  $('clear-selected').addEventListener('click', () => { for (const row of rows) pick(row).checked = false; showPicked(); });
+  $('move-selected').addEventListener('click', () => move(picked()));
+  $('delete-selected').addEventListener('click', () => remove(picked()));
+  $('new-folder').addEventListener('click', () => askName('New folder', 'Create', '', async name => {
+    await post('/api/tools/folder', {path: here, name});
+    sessionStorage.setItem('tf-files-message', 'Created ' + name);
+    location.reload();
+  }));
+  $('move-new').addEventListener('click', () => askName('New folder', 'Create', '', async name => {
+    await post('/api/tools/folder', {path: openFolder, name});
+    await showFolder(join(openFolder, name));
+  }));
+  $('move-here').addEventListener('click', async () => {
+    const folder = openFolder;
+    $('move-here').disabled = true;
+    await forEach(moving, row => post('/api/tools/move', {transfer: '', source: pathOf(row), destination: join(folder, row.dataset.name)}),
+      `Moved ${nameAll(moving)} to ${folder || 'Downloads'}`, text => showError($('move-error'), text));
+    $('move-here').disabled = false;
+  });
+  $('name-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const name = $('name-input').value.trim();
+    if (!name) return;
+    $('name-save').disabled = true;
+    try { await useName(name); $('name-dialog').close(); }
+    catch (error) { showError($('name-error'), error.message); }
+    $('name-save').disabled = false;
+  });
+  document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
+  for (const [key, work] of [['rename', rename], ['move', row => move([row])], ['delete', row => remove([row])]])
+    document.querySelectorAll(`[data-${key}]`).forEach(button => button.addEventListener('click', () => { closeMenu(); work(button.closest('tr')); }));
+  showPicked();  // The browser may remember ticks after a reload
+}
 
 document.querySelectorAll('[data-check]').forEach(button => button.addEventListener('click', async () => {
   closeMenu();
@@ -334,6 +531,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const message = sessionStorage.getItem('tf-files-message');
   sessionStorage.removeItem('tf-files-message');
   if (message) showToast(message, 'success');
+  const problem = sessionStorage.getItem('tf-files-error');
+  sessionStorage.removeItem('tf-files-error');
+  if (problem) showToast(problem, 'error');
 });
 })();
 </script>

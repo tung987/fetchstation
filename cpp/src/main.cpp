@@ -351,6 +351,10 @@ int main(int argc, char* argv[])
             return user ? std::int64_t{user->storage_limit_gb} * 1024 * 1024 * 1024 : 0;
         },
         [&](const std::string& user_id) { return storage_ledger.stored(user_id); });
+    scheduler.configure_moves([&](const std::string& source, const std::string& target) {
+        try { storage_ledger.moved(source, target); }
+        catch (const std::exception& error) { std::cerr << "Storage: " << error.what() << '\n'; }
+    });
     const auto storage_used = [&](const std::string& user_id) { return scheduler.storage_used(user_id); };
 
     // Notifications
@@ -544,7 +548,7 @@ int main(int argc, char* argv[])
     drogon::app().registerController(dashboard_ctrl);
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::DirectoryBrowserController>(config.download_root, user_repo));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileToolsController>(
-        config.download_root, transfer_repo, user_repo));
+        config.download_root, transfer_repo, user_repo, &scheduler));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileManagerController>(config.download_root, transfer_repo, user_repo));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::TransferRssController>(transfer_service, &scheduler));
     drogon::app().registerController(transfer_detail_ctrl);

@@ -2,6 +2,24 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.8.0
+
+### Added
+
+- The Files page can move and rename folders as well as files, make new folders, and move or
+  delete several items at once. The folder to move to is chosen from a list.
+- Finished transfers follow their files: **Open folder**, deleting with files and storage limits
+  still work after a move.
+
+### Changed
+
+- Files that a transfer is still downloading or seeding are not moved or renamed.
+- Moving and renaming tell what is wrong in plain words.
+
+### Fixed
+
+- Moving a file could replace another one that appeared at the same moment.
+
 ## 2.7.0
 
 ### Added

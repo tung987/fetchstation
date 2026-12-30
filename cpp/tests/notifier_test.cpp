@@ -226,3 +226,23 @@ TEST(StorageLedgerTest, ANewFileCountsAtOnceEvenWithACache)
     std::filesystem::remove(folder.path / "a");
     EXPECT_EQ(ledger.stored("ann"), 200);  // Noticed later
 }
+
+TEST(StorageLedgerTest, FollowsWhatIsMoved)
+{
+    persistence::SqliteDatabase database(":memory:");
+    persistence::SchemaManager::initialize(database);
+    persistence::SqliteStorageLedger ledger(database, std::chrono::seconds(60));
+    TemporaryDirectory folder;
+    const auto at = [&](const char* name) { return (folder.path / name).string(); };
+    std::filesystem::create_directories(folder.path / "Größe");
+    std::filesystem::create_directories(folder.path / "Größe 2");
+    for (const auto* name : {"Größe/a", "Größe 2/b"}) std::ofstream(folder.path / name) << std::string(100, 'x');
+    ledger.record("ann", at("Größe/a"), 0);
+    ledger.record("ann", at("Größe 2/b"), 0);
+    std::filesystem::rename(at("Größe"), at("Moved"));
+    ledger.moved(at("Größe"), at("Moved"));
+    EXPECT_EQ(ledger.stored("ann"), 200);
+    std::filesystem::rename(at("Moved/a"), at("a%_"));
+    ledger.moved(at("Moved/a"), at("a%_"));
+    EXPECT_EQ(ledger.stored("ann"), 200);
+}

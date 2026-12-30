@@ -358,6 +358,28 @@ TEST_F(TorrentTransfer, RemovesOnlyItsOwnData)
     EXPECT_TRUE(std::filesystem::exists(target.path / "other.txt"));
 }
 
+TEST_F(TorrentTransfer, IsDeletedWhereItWasMovedTo)
+{
+    LibTorrentEngine engine(bus, state.path);
+    ASSERT_EQ(download(engine), TransferStatus::Completed) << engine.error("get");
+    engine.release("get");
+    EXPECT_TRUE(engine.seeding("get")) << "still in use";
+    engine.stop_seeding("get");
+    for (int i = 0; i < 20; ++i) { engine.poll(); std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+    engine.release("get");
+    EXPECT_FALSE(engine.status("get").has_value());
+    ASSERT_EQ(engine.files("get").size(), 1u);  // From its saved state
+
+    TemporaryDirectory other;
+    std::filesystem::rename(target.path / "shared.bin", other.path / "shared.bin");
+    std::ofstream(target.path / "shared.bin") << "something else";
+    auto item = transfer("get", other.path);
+    item.status = TransferStatus::Completed;
+    ASSERT_TRUE(engine.remove_data(item));
+    EXPECT_TRUE(poll_until(engine, [&] { return !std::filesystem::exists(other.path / "shared.bin"); }));
+    EXPECT_EQ(read_file(target.path / "shared.bin"), "something else");
+}
+
 TEST_F(TorrentTransfer, LoadsTorrentFromWebLink)
 {
     const auto encoded = read_file(torrent_file);

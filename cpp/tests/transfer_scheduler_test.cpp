@@ -2,6 +2,8 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <set>
+#include <stdlib.h>
 
 #include "application/transfer_scheduler.hpp"
 #include "application/default_transfer_manager.hpp"
@@ -1415,4 +1417,169 @@ TEST_F(SharedServerTest, TellsAboutTheEndOfTransfers)
     scheduler.poll();
     ASSERT_EQ(notices.size(), 1u);  // One message is enough
     EXPECT_TRUE(notices[0].starts_with("2 w1")) << notices[0];
+}
+
+namespace
+{
+// A torrent engine that knows the files of each torrent, and which ones are seeding.
+class FilesTorrentEngine final : public BitTorrentEngine
+{
+public:
+    void start(const Transfer& transfer) override { statuses[transfer.id] = TransferStatus::Running; }
+    void pause(const std::string&) override {}
+    void resume(const std::string&) override {}
+    void cancel(const std::string&) override {}
+    std::optional<TransferStatus> status(const std::string& id) override
+    {
+        const auto it = statuses.find(id);
+        return it == statuses.end() ? std::nullopt : std::optional(it->second);
+    }
+    bool seeding(const std::string& id) override { return shared.contains(id); }
+    std::vector<TorrentFileEntry> files(const std::string& id) override { return {{names[id] + "/film.mkv", 1, 1.0, 4}}; }
+    void release(const std::string& id) override { released.push_back(id); }
+    bool remove_data(const Transfer&) override { return true; }
+
+    std::unordered_map<std::string, TransferStatus> statuses;
+    std::unordered_map<std::string, std::string> names;
+    std::set<std::string> shared;
+    std::vector<std::string> released;
+};
+
+class MoveFilesTest : public ::testing::Test
+{
+protected:
+    MoveFilesTest() : root(std::filesystem::canonical(make_root()))
+    {
+        tf::infrastructure::persistence::SchemaManager::initialize(db);
+        for (const auto* folder : {"One", "Two", "Films/Three", "Other"}) std::filesystem::create_directories(root / folder);
+        for (const auto* file : {"One/film.mkv", "Two/film.mkv", "Films/Three/film.mkv", "page.html"}) std::ofstream(root / file) << file;
+    }
+    ~MoveFilesTest() override { std::filesystem::remove_all(root); }
+    static std::string make_root()
+    {
+        std::string name = (std::filesystem::temp_directory_path() / "fs-move-XXXXXX").string();
+        return ::mkdtemp(name.data()) ? name : "";
+    }
+    void torrent(const std::string& id, const std::string& name, const std::string& folder = "", TransferStatus status = TransferStatus::Completed)
+    {
+        Transfer transfer;
+        transfer.id = id;
+        transfer.source = "magnet:?xt=urn:btih:" + id;
+        transfer.destination = (root / folder).string();
+        transfer.status = status;
+        engine.names[id] = name;
+        if (status == TransferStatus::Queued) manager.enqueue(transfer); else repo.save(transfer);
+    }
+    std::string move(const std::string& from, const std::string& to) { return scheduler.move_files(root / from, root / to); }
+    Transfer now(const std::string& id) { return *repo.find_by_id(id); }
+
+    const std::filesystem::path root;
+    InMemoryEventBus bus;
+    FilesTorrentEngine engine;
+    ControlledFetcher fetcher;
+    tf::infrastructure::persistence::SqliteDatabase db{":memory:"};
+    tf::infrastructure::persistence::SqliteTransferRepository repo{db};
+    InMemoryQueueManager queue;
+    DefaultTransferManager manager{repo, queue, bus};
+    TransferScheduler scheduler{queue, manager, bus, &engine, &fetcher, nullptr, nullptr};
+};
+} // namespace
+
+TEST_F(MoveFilesTest, NeverReplacesWhatIsThere)
+{
+    std::ofstream(root / "Other/page.html") << "keep";
+    EXPECT_EQ(move("page.html", "Other/page.html"), "There is already something with that name.");
+    EXPECT_EQ(move("One", "Other"), "There is already something with that name.");  // Not even an empty folder
+    EXPECT_EQ(std::filesystem::file_size(root / "Other/page.html"), 4u);
+    EXPECT_TRUE(std::filesystem::exists(root / "page.html"));
+    EXPECT_EQ(move("Films", "Films/Three/Films"), "A folder cannot be moved into itself.");
+    EXPECT_TRUE(std::filesystem::exists(root / "Films/Three/film.mkv"));
+    EXPECT_NE(move("missing", "Other/missing"), "");
+    EXPECT_EQ(move("page.html", std::string(300, 'x')), "That name is too long.");
+    EXPECT_EQ(move("page.html", "Other/new.html"), "");
+    EXPECT_TRUE(std::filesystem::exists(root / "Other/new.html"));
+}
+
+TEST_F(MoveFilesTest, FinishedTorrentsAreStillFound)
+{
+    torrent("one", "One");
+    torrent("three", "Three", "Films");
+    std::vector<std::string> told;
+    scheduler.configure_moves([&](const std::string& from, const std::string& to) { told = {from, to}; });
+
+    ASSERT_EQ(move("One", "Other/One"), "");
+    EXPECT_EQ(told, (std::vector<std::string>{(root / "One").string(), (root / "Other/One").string()}));
+    EXPECT_EQ(now("one").destination, (root / "Other").string());
+    EXPECT_EQ(scheduler.stored_path(now("one")), (root / "Other/One").string());
+    EXPECT_EQ(engine.released, (std::vector<std::string>{"one"}));
+    EXPECT_TRUE(scheduler.remove_data("one"));
+
+    // The folder above it
+    ASSERT_EQ(move("Films", "Cinema"), "");
+    EXPECT_EQ(scheduler.stored_path(now("three")), (root / "Cinema/Three").string());
+
+    // Its own folder gets another name, then moves, then gets its name back
+    ASSERT_EQ(move("Cinema/Three", "Cinema/Drei"), "");
+    EXPECT_EQ(scheduler.stored_path(now("three")), (root / "Cinema/Drei").string());
+    EXPECT_FALSE(scheduler.remove_data("three")) << "a renamed folder may hold other files";
+    ASSERT_EQ(move("Cinema/Drei", "Other/Drei"), "");
+    EXPECT_EQ(scheduler.stored_path(now("three")), (root / "Other/Drei").string());
+    EXPECT_EQ(now("three").destination, (root / "Other").string());
+    ASSERT_EQ(move("Other/Drei", "Other/Three"), "");
+    EXPECT_EQ(now("three").output_path, "");
+    EXPECT_EQ(scheduler.stored_path(now("three")), (root / "Other/Three").string());
+    EXPECT_EQ(now("three").status, TransferStatus::Completed);
+
+    // A file inside changes nothing for the torrent
+    ASSERT_EQ(move("Other/Three/film.mkv", "film.mkv"), "");
+    EXPECT_EQ(scheduler.stored_path(now("three")), (root / "Other/Three").string());
+}
+
+TEST_F(MoveFilesTest, FinishedFilesAreStillFoundAndCanBeDeleted)
+{
+    Transfer page;
+    page.id = "page";
+    page.source = "https://example.com/page.html";
+    page.destination = root.string();
+    page.output_path = (root / "page.html").string();
+    page.status = TransferStatus::Completed;
+    repo.save(page);
+    ASSERT_EQ(move("page.html", "Other/index.html"), "");
+    EXPECT_EQ(now("page").output_path, (root / "Other/index.html").string());
+    EXPECT_EQ(now("page").destination, (root / "Other").string());
+    ASSERT_EQ(move("Other", "Else"), "");
+    EXPECT_EQ(now("page").output_path, (root / "Else/index.html").string());
+    EXPECT_EQ(now("page").destination, (root / "Else").string());
+    EXPECT_TRUE(scheduler.remove_data("page"));  // Though the engine still tells the old place
+    EXPECT_FALSE(std::filesystem::exists(root / "Else/index.html"));
+}
+
+TEST_F(MoveFilesTest, LeavesFilesInUseAlone)
+{
+    torrent("one", "One", "", TransferStatus::Queued);
+    torrent("two", "Two");
+    torrent("three", "Three", "Films", TransferStatus::Paused);
+    scheduler.poll();
+    for (const auto* path : {"One", "One/film.mkv", "Films", "Films/Three"})
+        EXPECT_NE(move(path, "Other/x").find("still downloading"), std::string::npos) << path;
+    EXPECT_EQ(move("Two", "Other/Two"), "");  // Finished
+    EXPECT_EQ(move("page.html", "Other/page.html"), "");  // Beside them
+
+    engine.statuses["one"] = TransferStatus::Completed;
+    engine.shared.insert("one");
+    scheduler.poll();
+    EXPECT_NE(move("One", "Other/One").find("still seeding"), std::string::npos);
+    EXPECT_TRUE(std::filesystem::exists(root / "One/film.mkv"));
+    engine.shared.clear();
+    scheduler.poll();
+    EXPECT_EQ(move("One", "Other/One"), "");
+
+    // Nothing arrived yet, but it will be saved there
+    Transfer waiting;
+    waiting.id = "waiting";
+    waiting.source = "https://example.com/x";
+    waiting.destination = (root / "Other").string();
+    waiting.status = TransferStatus::Paused;
+    repo.save(waiting);
+    EXPECT_EQ(move("Other", "Else"), "A transfer that is not complete saves its files in this folder.");
 }

@@ -5,6 +5,7 @@
 #include "ed2k_engine.hpp"
 #include "event_bus.hpp"
 #include "fetcher_engine.hpp"
+#include "file_mover.hpp"
 #include "queue_manager.hpp"
 #include "speed_schedule.hpp"
 #include "stats_repository.hpp"
@@ -112,10 +113,65 @@ public:
     std::string stored_path(const tf::domain::Transfer& transfer)
     {
         std::lock_guard lock(mutex_);
-        if (engine_for(transfer.source) != bittorrent_engine_ || !bittorrent_engine_) return transfer.output_path;
+        if (engine_for(transfer.source) != bittorrent_engine_ || !bittorrent_engine_ || !transfer.output_path.empty())
+            return transfer.output_path;  // A torrent has one if its files were renamed
         const auto files = bittorrent_engine_->files(transfer.id);
         if (files.empty()) return {};
         return (std::filesystem::path(transfer.destination) / *std::filesystem::path(files.front().name).begin()).string();
+    }
+
+    void configure_moves(std::function<void(const std::string& source, const std::string& target)> handler) { on_move_ = std::move(handler); }
+
+    // Move or rename a file or folder that no transfer is using, and let finished
+    // transfers know where their files are now. Answers why it did not work, if so.
+    std::string move_files(const std::filesystem::path& source, const std::filesystem::path& target)
+    {
+        std::lock_guard lock(mutex_);
+        const auto within = FileMover::within;
+        const auto clean = [](const std::string& text) {
+            std::error_code error;
+            const auto path = text.empty() ? std::filesystem::path() : std::filesystem::weakly_canonical(text, error);
+            return error ? std::filesystem::path(text).lexically_normal() : path.has_filename() ? path : path.parent_path();
+        };
+        const auto moved = [&](const std::filesystem::path& path) {
+            return (path == source ? target : target / path.lexically_relative(source)).string();
+        };
+        std::vector<tf::domain::Transfer> changed;
+        std::vector<std::string> torrents;
+        for (auto transfer : transfer_manager_.list())
+        {
+            const bool torrent = bittorrent_engine_ && engine_for(transfer.source) == bittorrent_engine_;
+            const bool shared = is_seeding(transfer.id);
+            const auto files = clean(torrent ? stored_path(transfer) : output_of(transfer));
+            const auto destination = clean(transfer.destination);
+            if (shared || active_transfers_.contains(transfer.id) ||
+                (transfer.status != Status::Completed && transfer.status != Status::Failed))
+            {
+                const bool used = !files.empty() && (within(files, source) || within(source, files));
+                if (used && shared) return "“" + files.filename().string() + "” is still seeding. Stop seeding it first, on the Transfers page.";
+                if (used) return "“" + files.filename().string() + "” is still downloading. Wait until it is complete.";
+                if (!shared && !destination.empty() && within(destination, source))
+                    return "A transfer that is not complete saves its files in this folder.";
+                continue;
+            }
+            const bool own = !files.empty() && files == source;
+            if (!own && !(!files.empty() && within(files, source)) && !(!destination.empty() && within(destination, source))) continue;
+            if (torrent) torrents.push_back(transfer.id);
+            if (!transfer.output_path.empty() && within(files, source)) transfer.output_path = moved(files);
+            if (!destination.empty() && within(destination, source)) transfer.destination = moved(destination);
+            else if (own)
+            {
+                transfer.destination = target.parent_path().string();
+                // Its files are found by their own name, unless that was changed.
+                if (torrent) transfer.output_path = target.filename() == first_name(transfer.id) ? "" : target.string();
+            }
+            changed.push_back(std::move(transfer));
+        }
+        if (const auto error = FileMover::rename(source, target)) return FileMover::explain(error);
+        for (const auto& id : torrents) bittorrent_engine_->release(id);
+        for (const auto& transfer : changed) transfer_manager_.save_transfer(transfer);
+        if (on_move_) on_move_(source.string(), target.string());
+        return {};
     }
 
     // The unfinished or still seeding transfer of the same torrent, which cannot be loaded twice.
@@ -387,6 +443,7 @@ public:
         active_transfers_.erase(id);
         if (auto* engine = engine_for(transfer->source)) engine->forget(*transfer);
         queue_manager_.remove(id);
+        if (engine_for(transfer->source) == bittorrent_engine_) transfer->output_path.clear();
         transfer->status = Status::Queued;
         transfer->completed_at = {};
         transfer->total_bytes = 0;
@@ -413,6 +470,7 @@ public:
         if (!engine) return false;
         if (engine == bittorrent_engine_)
         {
+            if (!transfer->output_path.empty()) return false;  // Renamed: it may hold other files now
             if (!bittorrent_engine_->remove_data(*transfer)) return false;
             active_transfers_.erase(id);
             return true;
@@ -770,8 +828,17 @@ private:
         return limits;
     }
 
+    std::string first_name(const std::string& torrent_id)
+    {
+        const auto files = bittorrent_engine_->files(torrent_id);
+        return files.empty() ? std::string() : std::filesystem::path(files.front().name).begin()->string();
+    }
+
     std::string output_of(const tf::domain::Transfer& transfer)
     {
+        // The engine does not know of files that were moved since.
+        if (transfer.status == Status::Completed && !active_transfers_.contains(transfer.id) && !transfer.output_path.empty())
+            return std::filesystem::path(transfer.output_path).lexically_normal().string();
         auto* engine = engine_for(transfer.source);
         const auto reported = engine ? engine->output_path(transfer.id) : std::nullopt;
         const std::filesystem::path path(reported.value_or(transfer.output_path));
@@ -901,6 +968,7 @@ private:
     FreeSpace free_space_{disk_free_space};
     UserBytes storage_limit_, storage_used_;
     NoticeHandler on_notice_;
+    std::function<void(const std::string&, const std::string&)> on_move_;
     std::function<std::tm()> clock_{local_time};
     std::int64_t download_share_{0}, upload_share_{0};  // Of each transfer in the scheduled hours
     std::vector<std::string> held_;  // Waiting for disk space or room, in the order they stopped

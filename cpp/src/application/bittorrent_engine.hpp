@@ -54,6 +54,9 @@ public:
     // Whether a completed torrent was still seeding when the server stopped.
     virtual bool should_resume_seeding(const std::string&) { return false; }
 
+    // Let go of a finished torrent, since its files are about to move. Its saved state stays.
+    virtual void release(const std::string&) {}
+
     // Delete the files that belong to this torrent, and nothing else.
     virtual bool remove_data(const tf::domain::Transfer&) { return false; }
 };

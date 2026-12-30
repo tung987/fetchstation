@@ -3,6 +3,7 @@
 #include "directory_browser_controller.hpp"
 #include "shared_controller_base.hpp"
 #include "../../application/transfer_repository.hpp"
+#include "../../application/transfer_scheduler.hpp"
 #include "../../application/user_repository.hpp"
 
 #include <drogon/HttpController.h>
@@ -29,13 +30,66 @@ public:
     ADD_METHOD_TO(FileToolsController::rename, "/api/tools/rename", drogon::Post);
     ADD_METHOD_TO(FileToolsController::uncomp, "/api/tools/uncomp", drogon::Post);
     ADD_METHOD_TO(FileToolsController::nfo, "/api/tools/nfo", drogon::Get);
+    ADD_METHOD_TO(FileToolsController::folders, "/api/tools/folders", drogon::Get);
+    ADD_METHOD_TO(FileToolsController::new_folder, "/api/tools/folder", drogon::Post);
     METHOD_LIST_END
 
     FileToolsController(std::filesystem::path root,
                         tf::application::TransferRepository& transfers,
-                        tf::application::UserRepository& users)
+                        tf::application::UserRepository& users,
+                        tf::application::TransferScheduler* scheduler = nullptr)
         : root_(std::filesystem::absolute(std::move(root))),
-          transfers_(transfers), users_(users) {}
+          transfers_(transfers), users_(users), scheduler_(scheduler) {}
+
+    // Whether a file or folder may get this name.
+    static bool valid_name(const std::string& name)
+    {
+        return !name.empty() && name != "." && name != ".." && !name.starts_with(".tf-") &&  // Hidden, as partial files are
+               std::none_of(name.begin(), name.end(), [](unsigned char c) { return c == '/' || c < 32 || c == 127; });
+    }
+
+    // The folders in a folder, to choose one from.
+    void folders(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb)
+    {
+        std::filesystem::path folder;
+        if (!allow_folder(req, cb, req->getParameter("path"), folder)) return;
+        std::vector<std::string> names;
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec))
+        {
+            std::error_code ignored;
+            const auto name = it->path().filename().string();
+            if (it->is_directory(ignored) && !it->is_symlink(ignored) && !name.starts_with(".tf-")) names.push_back(name);
+        }
+        std::sort(names.begin(), names.end());
+        Json::Value result;
+        result["folders"] = Json::arrayValue;
+        for (const auto& name : names) result["folders"].append(name);
+        cb(SharedControllerBase::create_json_response(result));
+    }
+
+    void new_folder(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb)
+    {
+        const auto body = req->getJsonObject();
+        const bool complete = body && body->isObject() && (*body)["path"].isString() && (*body)["name"].isString();
+        std::filesystem::path folder;
+        if (!allow_folder(req, cb, complete ? (*body)["path"].asString() : "", folder)) return;
+        if (!complete || !valid_name((*body)["name"].asString()))
+        {
+            error(cb, drogon::k400BadRequest, "Use another name, without a slash.");
+            return;
+        }
+        std::error_code ec;
+        if (!std::filesystem::create_directory(folder / (*body)["name"].asString(), ec))
+        {
+            error(cb, drogon::k409Conflict, tf::application::FileMover::explain(ec ? ec : std::make_error_code(std::errc::file_exists)));
+            return;
+        }
+        Json::Value result;
+        result["success"] = true;
+        cb(SharedControllerBase::create_json_response(result));
+    }
 
     static bool resolve(const std::filesystem::path& root, const std::string& value,
                         std::filesystem::path& result)
@@ -107,6 +161,23 @@ private:
     std::filesystem::path root_;
     tf::application::TransferRepository& transfers_;
     tf::application::UserRepository& users_;
+    tf::application::TransferScheduler* scheduler_;
+
+    bool is_admin(const drogon::HttpRequestPtr& req)
+    {
+        const auto user = users_.find_by_id(SharedControllerBase::get_user_id(req));
+        return user && user->role == tf::domain::UserRole::Admin;
+    }
+
+    // An existing folder below the download folder, or that folder itself, for administrators.
+    bool allow_folder(const drogon::HttpRequestPtr& req, const Callback& cb, const std::string& path, std::filesystem::path& folder)
+    {
+        if (!SharedControllerBase::is_authenticated(req)) error(cb, drogon::k401Unauthorized, "authentication required");
+        else if (!is_admin(req) || !DirectoryBrowserController::resolve(root_, path, folder)) error(cb, drogon::k403Forbidden, "file access denied");
+        else if (!std::filesystem::is_directory(folder)) error(cb, drogon::k404NotFound, "That folder does not exist.");
+        else return true;
+        return false;
+    }
 
     static void error(const Callback& cb, drogon::HttpStatusCode status, const std::string& message)
     {
@@ -307,10 +378,16 @@ else:
             error(cb, drogon::k403Forbidden, "file access denied");
             return;
         }
-        if (!std::filesystem::is_regular_file(source) ||
-            std::filesystem::is_symlink(source))
+        // Folders are for administrators, as others may share theirs. The download folder itself stays.
+        const bool folder = action != "uncomp" && std::filesystem::is_directory(source);
+        if (folder && (!is_admin(req) || source == std::filesystem::weakly_canonical(root_)))
         {
-            error(cb, drogon::k404NotFound, "source file not found");
+            error(cb, drogon::k403Forbidden, "This folder cannot be moved or renamed.");
+            return;
+        }
+        if (!folder && !std::filesystem::is_regular_file(source))
+        {
+            error(cb, drogon::k404NotFound, "It is no longer there. Reload the page.");
             return;
         }
         std::filesystem::path target;
@@ -321,16 +398,15 @@ else:
                 error(cb, drogon::k400BadRequest, "new_name required");
                 return;
             }
-            const auto name = std::filesystem::path(json["new_name"].asString());
-            if (name.empty() || name == "." || name == ".." ||
-                name.has_parent_path() || name.is_absolute())
+            const auto name = json["new_name"].asString();
+            if (!valid_name(name))
             {
-                error(cb, drogon::k400BadRequest, "invalid filename");
+                error(cb, drogon::k400BadRequest, "Use another name, without a slash.");
                 return;
             }
             if (!authorized(req, json["transfer"].asString(), (source.parent_path() / name).string(), target))
             {
-                error(cb, drogon::k403Forbidden, "destination denied");
+                error(cb, drogon::k403Forbidden, "Choose a folder inside Downloads.");
                 return;
             }
         }
@@ -339,23 +415,22 @@ else:
             if (!json["destination"].isString() ||
                 !resolve(root_, json["destination"].asString(), target))
             {
-                error(cb, drogon::k403Forbidden, "destination denied");
+                error(cb, drogon::k403Forbidden, "Choose a folder inside Downloads.");
                 return;
             }
             if (action == "uncomp" &&
                 !authorized(req, json["transfer"].asString(), target.string(), target))
             {
-                error(cb, drogon::k403Forbidden, "extraction destination denied");
+                error(cb, drogon::k403Forbidden, "You cannot extract to that folder.");
                 return;
             }
         }
-        std::error_code ec;
         if (action == "uncomp")
         {
             const auto type = archive_type(source);
             if (type.empty() || !std::filesystem::is_directory(target))
             {
-                error(cb, drogon::k400BadRequest, "unsupported archive or destination");
+                error(cb, drogon::k400BadRequest, "That folder does not exist.");
                 return;
             }
             if (type != "zip" && type != "tar")
@@ -371,37 +446,20 @@ else:
             }
             if (result != 0)
             {
-                error(cb, drogon::k400BadRequest, "archive extraction failed or contains unsafe entries");
+                error(cb, drogon::k400BadRequest, "The archive is damaged or unsafe, or some of its files are already in that folder.");
                 return;
             }
         }
         else
         {
-            if (std::filesystem::exists(target))
-            {
-                error(cb, drogon::k409Conflict, "destination exists");
-                return;
-            }
             if (action == "move" && !std::filesystem::is_directory(target.parent_path()))
             {
-                error(cb, drogon::k400BadRequest, "destination directory missing");
+                error(cb, drogon::k400BadRequest, "That folder does not exist.");
                 return;
             }
-            std::filesystem::rename(source, target, ec);
-            if (ec) { error(cb, drogon::k400BadRequest, ec.message()); return; }
-            if (!json["transfer"].asString().empty())
-            {
-                auto transfer = transfers_.find_by_id(json["transfer"].asString());
-                if (transfer)
-                {
-                    std::filesystem::path primary;
-                    if (resolve(root_, transfer->destination, primary) && primary == source)
-                    {
-                        transfer->destination = target.string();
-                        transfers_.save(*transfer);
-                    }
-                }
-            }
+            const auto problem = scheduler_ ? scheduler_->move_files(source, target)
+                : tf::application::FileMover::explain(tf::application::FileMover::rename(source, target));
+            if (!problem.empty()) { error(cb, drogon::k409Conflict, problem); return; }
         }
         Json::Value result;
         result["success"] = true;

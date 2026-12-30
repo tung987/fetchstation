@@ -905,6 +905,61 @@ def run_tests():
         remember_context.close()
 
         # ================================================================
+        # SECTION 18A: MOVE, RENAME AND DELETE IN THE FILES PAGE
+        # ================================================================
+        print("\n📁 SECTION 18A: Changing files")
+        def new_folder(name):
+            page.click("#new-folder")
+            page.fill("#name-input", name)
+            with page.expect_navigation(): page.click("#name-save")
+            page.wait_for_load_state("networkidle")
+        def names():
+            return page.locator("#file-rows tr").evaluate_all("rows => rows.map(row => row.dataset.name)")
+        item = lambda name: page.locator(f"#file-rows tr[data-name='{name}']")
+        page.goto(f"{BASE}/dir")
+        new_folder("e2e files")
+        log("A folder is made", "e2e files" in names())
+        page.goto(f"{BASE}/dir?path=e2e%20files")
+        for name in ("Alpha", "Beta & Co", "Target"): new_folder(name)
+        log("Folders are made inside others", names() == ["Alpha", "Beta & Co", "Target"], str(names()))
+        page.click("#new-folder")
+        page.fill("#name-input", "Alpha")
+        page.click("#name-save")
+        page.locator("#name-error", has_text="already something with that name").wait_for(timeout=5000)
+        log("A name that is taken is refused", page.locator("#name-dialog").is_visible())
+        page.click("#name-dialog [data-close]")
+
+        item("Beta & Co").locator("[data-menu]").click()
+        item("Beta & Co").locator("[data-rename]").click()
+        log("Renaming starts with the old name", page.input_value("#name-input") == "Beta & Co")
+        page.fill("#name-input", "Gamma #1 50%")
+        with page.expect_navigation(): page.keyboard.press("Enter")
+        page.wait_for_load_state("networkidle")
+        log("A folder is renamed", names() == ["Alpha", "Gamma #1 50%", "Target"], str(names()))
+
+        for name in ("Alpha", "Gamma #1 50%"): item(name).locator(".pick input").check()
+        log("Ticked items are counted", page.locator("#file-count").inner_text() == "2 selected")
+        page.click("#move-selected")
+        page.locator("#move-folders button").first.wait_for()
+        log("Folders cannot go into themselves", page.locator("#move-folders button:disabled").count() == 2 and page.locator("#move-here").is_disabled())
+        screenshot(page, "files-move")
+        page.locator("#move-folders button", has_text="Target").click()
+        page.locator("#move-path button", has_text="Target").wait_for()
+        with page.expect_navigation(): page.click("#move-here")
+        page.wait_for_load_state("networkidle")
+        log("Several are moved together", names() == ["Target"], str(names()))
+        page.goto(f"{BASE}/dir?path=e2e%20files/Target")
+        log("They are in the other folder", names() == ["Alpha", "Gamma #1 50%"], str(names()))
+        page.check("#pick-all")
+        page.fill("#file-filter", "alpha")
+        log("Filtered items are not selected any more", page.locator("#file-count").inner_text() == "1 selected")
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_navigation(): page.click("#delete-selected")
+        page.wait_for_load_state("networkidle")
+        log("Only the selected one is deleted", names() == ["Gamma #1 50%"], str(names()))
+        api_call(page, "POST", "/api/files/delete", {"path": "e2e files", "recursive": True}, csrf_token)
+
+        # ================================================================
         # SECTION 18B: PLAYER IN THE FILES PAGE
         # ================================================================
         print("\n🎵 SECTION 18B: Player")

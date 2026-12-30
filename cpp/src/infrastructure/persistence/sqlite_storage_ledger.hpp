@@ -43,6 +43,22 @@ public:
         if (result != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(database_.handle()));
     }
 
+    // A file or folder was moved or renamed, and still belongs to the same user.
+    void moved(const std::string& source, const std::string& target)
+    {
+        auto* statement = prepare("UPDATE OR REPLACE storage_files SET path = ?2 || substr(path, length(?1) + 1) "
+                                  "WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'");
+        sqlite3_bind_text(statement, 1, source.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(statement, 2, target.c_str(), -1, SQLITE_TRANSIENT);
+        const int result = sqlite3_step(statement);
+        sqlite3_finalize(statement);
+        {
+            std::lock_guard lock(mutex_);
+            known_.clear();
+        }
+        if (result != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+    }
+
     // Entries of missing files are kept: a network share may only be away.
     std::int64_t stored(const std::string& user_id) const
     {

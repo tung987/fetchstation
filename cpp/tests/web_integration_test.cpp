@@ -1896,6 +1896,58 @@ TEST_F(WebIntegrationTest, FileToolsMoveRenameAndNfo)
 }
 
 
+TEST_F(WebIntegrationTest, FoldersAreMadeMovedRenamedAndListed)
+{
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "tf-dir-browser-integration";
+    fs::create_directories(root / "folder-tools/Film/Extras");
+    std::ofstream(root / "folder-tools/Film/film.mkv") << "film";
+    const auto post = [&](const char* tool, const Json::Value& body) {
+        return http_post(std::string("/api/tools/") + tool, Json::FastWriter().write(body), fixture_->session_cookie, fixture_->csrf_token);
+    };
+    const auto body = [](std::initializer_list<std::pair<const char*, const char*>> values) {
+        Json::Value result;
+        for (const auto& [key, value] : values) result[key] = value;
+        return result;
+    };
+    EXPECT_EQ(post("folder", body({{"path", "folder-tools"}, {"name", "Kino & Söhne"}})).status_code, 200);
+    EXPECT_TRUE(fs::is_directory(root / "folder-tools/Kino & Söhne"));
+    EXPECT_EQ(post("folder", body({{"path", "folder-tools"}, {"name", "Kino & Söhne"}})).status_code, 409);
+    for (const auto* name : {"", ".", "..", "a/b", "../x", ".tf-x", "a\nb"})
+    {
+        EXPECT_EQ(post("folder", body({{"path", "folder-tools"}, {"name", name}})).status_code, 400) << name;
+        EXPECT_EQ(post("rename", body({{"transfer", ""}, {"source", "folder-tools/Film"}, {"new_name", name}})).status_code, 400) << name;
+    }
+    EXPECT_EQ(post("folder", body({{"path", "../.."}, {"name", "x"}})).status_code, 403);
+    EXPECT_EQ(post("folder", body({{"path", "folder-tools/none"}, {"name", "x"}})).status_code, 404);
+    EXPECT_EQ(post("folder", Json::Value(Json::arrayValue)).status_code, 400);
+
+    EXPECT_EQ(post("rename", body({{"transfer", ""}, {"source", "folder-tools/Film"}, {"new_name", "Movie"}})).status_code, 200);
+    EXPECT_EQ(post("move", body({{"transfer", ""}, {"source", "folder-tools/Movie"}, {"destination", "folder-tools/Kino & Söhne/Movie"}})).status_code, 200);
+    EXPECT_TRUE(fs::exists(root / "folder-tools/Kino & Söhne/Movie/film.mkv"));
+    const auto inside = post("move", body({{"transfer", ""}, {"source", "folder-tools"}, {"destination", "folder-tools/Kino & Söhne/x"}}));
+    EXPECT_EQ(inside.status_code, 409);
+    EXPECT_NE(inside.body.find("into itself"), std::string::npos) << inside.body;
+    for (const auto* top : {".", "folder-tools/.."})
+        EXPECT_EQ(post("rename", body({{"transfer", ""}, {"source", top}, {"new_name", "x"}})).status_code, 403) << top;
+    EXPECT_EQ(post("move", body({{"transfer", ""}, {"source", "folder-tools/Kino & Söhne"}, {"destination", "../outside"}})).status_code, 403);
+
+    const auto list = http_get("/api/tools/folders?path=folder-tools", fixture_->session_cookie);
+    EXPECT_EQ(list.status_code, 200);
+    Json::Value found;
+    std::istringstream stream(list.body);
+    ASSERT_TRUE(Json::parseFromStream(Json::CharReaderBuilder(), stream, &found, nullptr));
+    ASSERT_EQ(found["folders"].size(), 1u);
+    EXPECT_EQ(found["folders"][0].asString(), "Kino & Söhne");
+    EXPECT_EQ(http_get("/api/tools/folders?path=../..", fixture_->session_cookie).status_code, 403);
+    EXPECT_EQ(http_get("/api/tools/folders?path=").status_code, 401);
+
+    const auto page = http_get("/dir?path=folder-tools", fixture_->session_cookie);
+    for (const auto* text : {"data-item=\"folder-tools/Kino%20%26%20S%C3%B6hne\"", "id=\"new-folder\"", "data-rename", "data-move", "const here = \"folder-tools\""})
+        EXPECT_NE(page.body.find(text), std::string::npos) << text;
+    fs::remove_all(root / "folder-tools");
+}
+
 TEST_F(WebIntegrationTest, FileToolsExtractsZipAndTarGz)
 {
     namespace fs = std::filesystem;

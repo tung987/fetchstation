@@ -209,6 +209,7 @@ public:
         };
         data["summary"] = (folders ? count(folders, "folder") + ", " : "") + count(files, "file") + ", " +
                           SharedControllerBase::human_size(total);
+        data["here"] = relative == "." ? "" : relative.generic_string();
         data["selected"] = (base / relative).lexically_normal().string();
         callback(SharedControllerBase::create_response(TemplateEngine::page_template(
             "FetchStation - Files", TemplateEngine::render("files", data), "files", SharedControllerBase::current_username(request),

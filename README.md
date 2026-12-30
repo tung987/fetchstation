@@ -26,6 +26,7 @@ and Usenet needs an account with a provider. See all [known limits](docs/status.
 
 ### Web interface
 - Live transfer list with details, files, peers and logs for each transfer.
+- Move, rename and delete files and folders in the browser.
 - Video and music player in the Files page, with subtitles.
 - File browser with download, streaming, move, rename, extract and checksums.
 - Transfer history, bandwidth statistics, activity log and messages between users.

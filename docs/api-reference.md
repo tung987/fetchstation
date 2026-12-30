@@ -220,6 +220,8 @@ curl -k -b cookies.txt -H "X-FS-CSRF: $token" -H 'Content-Type: application/json
 | POST | `/api/tools/move` | `source`, `destination`, `transfer` | JSON | Session | `file_tools_controller::move` |
 | POST | `/api/tools/rename` | `source`, `new_name`, `transfer` | JSON | Session | `file_tools_controller::rename` |
 | POST | `/api/tools/uncomp` | `archive_path`, `transfer` | JSON | Session | `file_tools_controller::uncomp` |
+| GET | `/api/tools/folders` | `path` | JSON | Administrator | `file_tools_controller::folders` |
+| POST | `/api/tools/folder` | `path` (its parent), `name` | JSON | Administrator | `file_tools_controller::new_folder` |
 | GET | `/api/tools/nfo` | `path`, `transfer` | JSON | Session | `file_tools_controller::nfo` |
 | GET | `/maketorrent` | None | HTML | Session | `make_torrent_controller::maker_page` |
 | POST | `/api/maketorrent` | `add_as_transfer`, `path`, `piece_length`, `private`, `tracker_url`, `web_seeds` | JSON | Session | `make_torrent_controller::generate` |

@@ -246,6 +246,14 @@ public:
         if (!state_directory_.empty()) std::filesystem::remove(state_file(id, ".seeding"), ignored);
     }
 
+    void release(const std::string& id) override
+    {
+        auto* torrent = find(id);
+        if (!torrent || torrent->seeding || torrent->status != Status::Completed) return;
+        remove(*torrent, false);
+        torrents_.erase(id);
+    }
+
     bool should_resume_seeding(const std::string& id) override
     {
         std::error_code ignored;
