@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.13.0
+
+### Changed
+
+- Torrent search shows up to 500 results instead of 50, with a button for the next 50.
+  How many there are depends on the sites.
+
+### Fixed
+
+- The Admin menu stays open while the mouse moves down into it. A small gap below the button closed it.
+
 ## 2.12.0
 
 ### Added

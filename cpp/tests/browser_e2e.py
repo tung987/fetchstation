@@ -753,6 +753,38 @@ def run_tests():
         screenshot(page, "admin-ports")
         page.unroute("**/api/admin/check/ports")
 
+        page.route("**/api/search", lambda route: route.fulfill(json={"failed_engines": [], "results": [
+            {"name": f"Result {i}", "size": 1, "seeds": 200 - i, "peers": 0, "engine_name": "Test",
+             "magnet_or_download_url": "magnet:?xt=urn:btih:" + "1" * 40} for i in range(120)]}))
+        page.goto(f"{BASE}/search")
+        page.fill("#search-query", "test")
+        page.click("#torrent-search-form button")
+        rows = page.locator("#search-results tr")
+        rows.nth(49).wait_for()
+        counts = [rows.count()]
+        for _ in range(2):
+            page.click("#search-more")
+            counts.append(rows.count())
+        log("Search shows 50 more results at a time", counts == [50, 100, 120], str(counts))
+        log("Search says when all results are shown", not page.locator("#search-more").is_visible()
+            and page.inner_text("#search-status") == "120 results", page.inner_text("#search-status"))
+        page.unroute("**/api/search")
+
+        # Slowly from the button into the menu, stopping in the gap between them.
+        page.mouse.move(5, 500)
+        page.evaluate("document.activeElement.blur()")
+        trigger = page.locator(".nav-dropdown-trigger").bounding_box()
+        x = trigger["x"] + trigger["width"] / 2
+        page.mouse.move(x, trigger["y"] + trigger["height"] / 2)
+        page.wait_for_timeout(300)
+        for step in range(8):
+            page.mouse.move(x, trigger["y"] + trigger["height"] - 1 + step)
+            page.wait_for_timeout(450 if step in (2, 3) else 30)
+        log("Admin menu stays open on the way into it", page.locator(".dropdown-menu").is_visible())
+        page.mouse.move(5, 500)
+        page.wait_for_timeout(600)
+        log("Admin menu closes when the mouse leaves", not page.locator(".dropdown-menu").is_visible())
+
         # ================================================================
         # SECTION 10: STATIC ASSETS
         # ================================================================

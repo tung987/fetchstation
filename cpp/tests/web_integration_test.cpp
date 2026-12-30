@@ -2395,9 +2395,12 @@ TEST_F(WebIntegrationTest, TorrentSearchKeepsResultsWithoutSeeds)
     Json::Value json;
     std::istringstream stream(response.body);
     ASSERT_TRUE(Json::parseFromStream(Json::CharReaderBuilder(), stream, &json, nullptr));
-    ASSERT_EQ(json["results"].size(), 50u);
+    ASSERT_EQ(json["results"].size(), 90u);
     EXPECT_EQ(json["results"][29]["name"], "Known");
     EXPECT_EQ(json["results"][30]["name"], "Unknown");
+    EXPECT_EQ(json["results"][49]["name"], "Unknown");
+    EXPECT_EQ(json["results"][50]["name"], "Known");
+    EXPECT_EQ(json["results"][89]["name"], "Unknown");
     EXPECT_TRUE(json["results"][30]["seeds"].isNull());
     EXPECT_TRUE(json["results"][30]["peers"].isNull());
 }

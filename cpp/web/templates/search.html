@@ -15,10 +15,12 @@
     <tbody id="search-results"></tbody>
   </table>
 </div>
+<p><button type="button" class="btn" id="search-more" hidden>Show more</button></p>
 <script>
 const searchForm = document.getElementById('torrent-search-form');
 const searchStatus = document.getElementById('search-status');
 const searchResults = document.getElementById('search-results');
+const searchMore = document.getElementById('search-more');
 function csrfToken() {
     return document.querySelector('meta[name="csrf-token"]')?.content || '';
 }
@@ -27,9 +29,63 @@ function addCell(row, value) {
     td.textContent = String(value);
     row.appendChild(td);
 }
+function addResult(result) {
+    const row = document.createElement('tr');
+    addCell(row, result.name);
+    addCell(row, result.size ? formatBytes(result.size) : '—');
+    addCell(row, result.seeds ?? '—');
+    addCell(row, result.peers ?? '—');
+    addCell(row, result.engine_name);
+
+    const actions = document.createElement('td');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-primary btn-sm';
+    button.textContent = 'Add Transfer';
+    button.addEventListener('click', async () => {
+        button.disabled = true;
+        try {
+            const response = await fetch('/api/search/transfer', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-FS-CSRF': csrfToken()
+                },
+                body: JSON.stringify({
+                    url: result.magnet_or_download_url
+                })
+            });
+            const data = await response.json();
+            if (!response.ok) {
+                throw Error(data.error || 'Could not add transfer');
+            }
+            button.textContent = 'Added';
+        } catch (error) {
+            searchStatus.textContent = error.message;
+            button.disabled = false;
+        }
+    });
+    actions.appendChild(button);
+    row.appendChild(actions);
+    searchResults.appendChild(row);
+}
+// All results are here already, but a long table is slow to read.
+let found = [], unavailable = '';
+function showMore() {
+    const shown = searchResults.rows.length;
+    found.slice(shown, shown + 50).forEach(addResult);
+    const now = searchResults.rows.length;
+    searchMore.hidden = now >= found.length;
+    searchMore.textContent = `Show ${Math.min(50, found.length - now)} more`;
+    searchStatus.textContent = (!found.length ? 'Nothing found' : now < found.length
+        ? `Showing ${now} of ${found.length} results` : `${found.length} results`) + unavailable;
+    if (shown) searchResults.rows[shown].querySelector('button').focus({preventScroll: true});
+}
+searchMore.addEventListener('click', showMore);
 searchForm.addEventListener('submit', async event => {
     event.preventDefault();
     searchResults.replaceChildren();
+    searchMore.hidden = true;
     searchStatus.textContent = 'Searching...';
     const query = document.getElementById('search-query').value;
     const engines = [...searchForm.querySelectorAll('input[name="engines"]:checked')]
@@ -46,52 +102,10 @@ searchForm.addEventListener('submit', async event => {
         const data = await response.json();
         if (!response.ok) throw Error(data.error || 'Search failed');
 
-        for (const result of data.results) {
-            const row = document.createElement('tr');
-            addCell(row, result.name);
-            addCell(row, result.size ? formatBytes(result.size) : '—');
-            addCell(row, result.seeds ?? '—');
-            addCell(row, result.peers ?? '—');
-            addCell(row, result.engine_name);
-
-            const actions = document.createElement('td');
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'btn btn-primary btn-sm';
-            button.textContent = 'Add Transfer';
-            button.addEventListener('click', async () => {
-                button.disabled = true;
-                try {
-                    const response = await fetch('/api/search/transfer', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-FS-CSRF': csrfToken()
-                        },
-                        body: JSON.stringify({
-                            url: result.magnet_or_download_url
-                        })
-                    });
-                    const data = await response.json();
-                    if (!response.ok) {
-                        throw Error(data.error || 'Could not add transfer');
-                    }
-                    button.textContent = 'Added';
-                } catch (error) {
-                    searchStatus.textContent = error.message;
-                    button.disabled = false;
-                }
-            });
-            actions.appendChild(button);
-            row.appendChild(actions);
-            searchResults.appendChild(row);
-        }
-        document.getElementById('search-table').hidden = !data.results.length;
-        searchStatus.textContent = data.results.length ? `${data.results.length} results` : 'Nothing found';
-        if (data.failed_engines?.length) {
-            searchStatus.textContent +=
-                `; unavailable: ${data.failed_engines.join(', ')}`;
-        }
+        found = data.results;
+        unavailable = data.failed_engines?.length ? `; unavailable: ${data.failed_engines.join(', ')}` : '';
+        document.getElementById('search-table').hidden = !found.length;
+        showMore();
     } catch (error) {
         searchStatus.textContent = error.message;
     }

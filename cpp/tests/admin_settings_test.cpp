@@ -276,7 +276,7 @@ TEST(TorrentSearchParser, ReadsFeedsOfMagnetLinks)
     EXPECT_TRUE(results[0].magnet_or_download_url.ends_with("&tr=http%3A%2F%2Fopen.acgtracker.com%3A1096%2Fannounce")) << results[0].magnet_or_download_url;
     EXPECT_EQ(results[0].size, 0);
     EXPECT_EQ(results[0].seeds, -1);
-    EXPECT_LE(results[1].magnet_or_download_url.size(), 4000u);
+    EXPECT_LE(results[1].magnet_or_download_url.size(), 2000u);
     EXPECT_NE(results[1].magnet_or_download_url.find("tracker0.example"), std::string::npos);
 
     EXPECT_TRUE(infrastructure::engines::ApiTorrentSearchEngine::parse_feed("DMHY", "<rss><channel></channel></rss>").empty());

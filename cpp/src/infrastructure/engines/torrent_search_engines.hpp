@@ -125,7 +125,7 @@ public:
             {
                 const auto next = link.find('&', at + 1);
                 const auto tracker = link.substr(at, next == std::string_view::npos ? next : next - at);
-                if (result.magnet_or_download_url.size() + tracker.size() > 4000) break;
+                if (result.magnet_or_download_url.size() + tracker.size() > 2000) break;
                 if (tracker.size() > 4 && result.magnet_or_download_url.find(tracker) == std::string::npos)
                     result.magnet_or_download_url += tracker;
                 at = next == std::string_view::npos ? next : link.find("&tr=", next);
@@ -134,7 +134,7 @@ public:
             result.seeds = result.peers = -1;
             result.engine_name = engine;
             results.push_back(std::move(result));
-            if (results.size() == 50) break;  // The newest
+            if (results.size() == 200) break;  // The newest
         }
         return results;
     }
@@ -229,7 +229,7 @@ default_torrent_search_engines(std::function<std::string()> torrentclaw_key = {}
     engines.push_back(std::make_unique<ApiTorrentSearchEngine>(
         "DMHY", "https://share.dmhy.org/topics/rss/rss.xml?keyword="));
     engines.push_back(std::make_unique<ApiTorrentSearchEngine>(
-        "TorrentClaw", "https://torrentclaw.com/api/v1/search?availability=available&limit=20&q=",
+        "TorrentClaw", "https://torrentclaw.com/api/v1/search?availability=available&limit=50&q=",
         torrentclaw_key ? std::move(torrentclaw_key) : [] { return std::string(); }));
     return engines;
 }

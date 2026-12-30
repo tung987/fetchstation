@@ -161,12 +161,14 @@ code, kbd, pre { font-family: var(--tf-font-mono); font-size: 0.85em; }
     visibility: hidden;
     opacity: 0;
     transform: translateY(-6px);
-    pointer-events: none;
-    transition: opacity .15s ease, transform .15s ease, visibility .15s;
+    /* Hides a moment late, so that a slip of the mouse does not close it */
+    transition: opacity 160ms ease 200ms, transform 160ms ease 200ms, visibility 0s linear 360ms;
 }
 .nav-dropdown:hover .dropdown-menu,
 .nav-dropdown:focus-within .dropdown-menu,
-.nav-dropdown.open .dropdown-menu { visibility: visible; opacity: 1; transform: translateY(0); pointer-events: auto; }
+.nav-dropdown.open .dropdown-menu { visibility: visible; opacity: 1; transform: translateY(0); transition-delay: 0s; }
+/* Fills the gap below the button, where the mouse would leave the menu */
+.dropdown-menu::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 5px; }
 .dropdown-menu a {
     display: block;
     padding: 0.4rem 0.65rem;
@@ -649,6 +651,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
     .nav-mobile-toggle:checked ~ .nav-links { display: flex; }
     .nav-group { border-right: 0; flex-wrap: wrap; padding-right: 0; margin-right: 0; }
     .dropdown-menu { position: static; box-shadow: none; }
+    .dropdown-menu::before { content: none; }
     .sidebar-layout { grid-template-columns: 1fr; }
 }
 @media (max-width: 1024px) {

@@ -107,11 +107,11 @@ public:
                 return a.seeds > b.seeds;
             });
 
-        // Results without a number of seeds come last, but must not all be cut off.
+        // Results without a number of seeds come last, but some belong on the
+        // first page, which has 50.
         const auto unknown = std::find_if(results.begin(), results.end(), [](const auto& result) { return result.seeds < 0; });
-        const auto known = unknown - results.begin();
-        const auto room = 50 - std::min<std::ptrdiff_t>(20, results.end() - unknown);
-        if (known > room) results.erase(results.begin() + room, unknown);
+        if (unknown - results.begin() > 30)
+            std::rotate(results.begin() + 30, unknown, unknown + std::min<std::ptrdiff_t>(20, results.end() - unknown));
 
         Json::Value response;
         response["results"] = Json::arrayValue;
@@ -119,7 +119,7 @@ public:
 
         for (const auto& result : results)
         {
-            if (response["results"].size() >= 50) break;
+            if (response["results"].size() >= 500) break;
 
             Json::Value item;
             item["name"] = result.name;
