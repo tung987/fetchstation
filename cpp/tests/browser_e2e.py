@@ -459,6 +459,70 @@ def run_tests():
         page.select_option("#sort-transfers", "")
         log("Your order comes back", names() == before)
 
+        # Readable titles, with the details below them
+        release = "[example.com]Paper.Plane.2026.1080p.BluRay.x264-GRP"
+        film_id = add(release, "6")
+        page.reload()
+        page.wait_for_load_state("networkidle")
+        row = page.locator(f"[data-transfer-id='{film_id}']")
+        link = row.locator(".transfer-name a")
+        log("The title is readable", link.inner_text() == "Paper Plane (2026)" and link.get_attribute("title") == release, link.inner_text())
+        log("The quality is below it", row.locator(".tag-cell span").all_inner_texts() == ["1080p", "Blu-ray", "H.264"])
+        page.evaluate("""id => updateDashboardStats(id, {progress: .25, total_bytes: 4294967296, downloaded_bytes: 1073741824,
+            uploaded_bytes: 2147483648, download_rate: 2097152, upload_rate: 1024, num_seeds: 1, num_peers: 3, state: 'downloading'})""", film_id)
+        text = " ".join(row.inner_text().split())
+        log("A row tells what is done, shared and when it was added", all(part in text for part in
+            ["1.0 GB of 4.0 GB", "Torrent", "Added just now", "Uploaded 2.0 GB (ratio 0.50)"]), text[:220])
+        reasons = page.evaluate("""() => [[0, 0], [0, 2], [1, 2]].map(([num_seeds, num_peers]) =>
+            leadText('running', {progress: .4, download_rate: 0, kind: 'Torrent', state: 'downloading', num_seeds, num_peers})[1])""")
+        log("A waiting torrent says why", reasons == ["nobody found who has it yet", "nobody connected has all of it", "connected, but nobody is sending"], str(reasons))
+        row.locator(".more-button").click()
+        row.locator(".menu-danger").click()
+        log("Deleting shows the full name", release in page.locator(".delete-dialog").inner_text())
+        page.click(".delete-dialog button[value='keep']")
+        page.wait_for_selector(f"[data-transfer-id='{film_id}']", state="detached", timeout=10000)
+
+        # Dropping links and files on the page
+        page.wait_for_load_state("networkidle")
+        drop = """([links, files, end]) => {
+            const data = new DataTransfer();
+            if (links) data.setData('text/uri-list', links);
+            for (const [name, bytes] of files) data.items.add(new File([new Uint8Array(bytes)], name));
+            const send = type => document.querySelector('.page-header').dispatchEvent(new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: data}));
+            send('dragover');
+            const shown = !document.getElementById('drop-overlay').hidden;
+            if (end) send('drop');
+            return shown;
+        }"""
+        log("The page shows where to drop", page.evaluate(drop, ["https://example.com/a", [], False]))
+        page.wait_for_timeout(900)
+        log("That goes away again", page.locator("#drop-overlay").is_hidden())
+        page.fill("#add-source", "https://example.com/first")
+        page.evaluate(drop, ["# a comment\r\nhttps://example.com/second\r\n", [], True])
+        log("Dropped links go into the box", page.input_value("#add-source") == "https://example.com/first\nhttps://example.com/second" and
+            page.locator("#add-button").inner_text() == "Add 2 Transfers", page.input_value("#add-source"))
+        page.fill("#add-source", "")
+        page.evaluate(drop, ["", [["photo.jpg", [1]]], True])
+        page.locator("#upload-filename", has_text="photo.jpg: not a .torrent or .nzb file").wait_for(timeout=5000)
+        log("Other files are refused", page.locator("#drop-overlay").is_hidden())
+        page.evaluate(drop, ["", [["dropped.torrent", list(torrent)]], True])
+        row = page.locator("#dashboard-transfers tbody tr", has_text=film)
+        try:
+            row.wait_for(timeout=10000)
+            log("A dropped torrent is added", True)
+            api_call(page, "POST", "/api/transfers/" + row.get_attribute("data-transfer-id") + "/delete?keep_data=false", None, csrf_token)
+        except Exception as error:
+            log("A dropped torrent is added", False, str(error)[:120])
+
+        # A row that is dragged is no link to add
+        page.reload()
+        page.wait_for_load_state("networkidle")
+        handle = page.locator(".drag-handle").first
+        started = handle.evaluate("""h => { const data = new DataTransfer(); const send = (t, type) => t.dispatchEvent(new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: data}));
+            send(h, 'dragstart'); data.setData('text/plain', 'x'); send(document.body, 'dragover');
+            const shown = !document.getElementById('drop-overlay').hidden; send(h, 'dragend'); return shown; }""")
+        log("Moving a row does not show it", started is False)
+
         # A phone shows everything without scrolling sideways
         page.set_viewport_size({"width": 390, "height": 844})
         page.reload()

@@ -20,10 +20,8 @@ async function loadDisplayPreferences() {
             if (Number.isNaN(date.getTime())) return;
             if (config.date_format === 'iso') element.textContent = date.toISOString();
             else if (config.date_format === 'absolute') element.textContent = date.toLocaleString();
-            else {
-                const delta = Math.round((Date.now() - date.getTime()) / 60000);
-                element.textContent = delta < 60 ? `${delta} minutes ago` : `${Math.round(delta / 60)} hours ago`;
-            }
+            else element.textContent = formatAgo((Date.now() - date.getTime()) / 60000);
+            element.title = date.toLocaleString();
         });
     } catch (error) { console.warn('Display preferences unavailable', error); }
 }
@@ -454,6 +452,12 @@ document.addEventListener('keydown', event => {
     open.previousElementSibling.focus();
 });
 
+function formatAgo(minutes) {
+    if (minutes < 1) return 'just now';
+    const [count, unit] = minutes < 60 ? [minutes, 'minute'] : minutes < 1440 ? [minutes / 60, 'hour'] : [minutes / 1440, 'day'];
+    return `${Math.floor(count)} ${unit}${Math.floor(count) === 1 ? '' : 's'} ago`;
+}
+
 function formatTimeLeft(seconds) {
     const minutes = Math.ceil(seconds / 60), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
     if (minutes <= 1) return 'Under 1 min';
@@ -468,20 +472,37 @@ function leadText(status, stats) {
     if (status === 'paused') return ['Paused', `${percent} done`];
     if (status === 'seeding') return ['Ready', 'still seeding'];
     if (status === 'completed') return ['Ready', 'finished'];
+    if (status === 'queued') {
+        const slots = Number(document.getElementById('dashboard-transfers')?.dataset.slots);
+        return ['Queued', slots ? `starts when another ends, ${slots} at once` : ''];
+    }
     if (status !== 'running') return [status.charAt(0).toUpperCase() + status.slice(1), ''];
     if (!stats) return ['Starting', ''];
     if (stats.state === 'checking files') return ['Checking', 'the files on disk'];
     if (['fetching metadata', 'fetching torrent file'].includes(stats.state)) return ['Starting', 'getting the file list'];
     if (Number(stats.progress) >= 1) return ['Finishing', ''];
     if (Number(stats.eta_seconds) > 0) return [formatTimeLeft(Number(stats.eta_seconds)), 'left'];
-    return Number(stats.download_rate) > 0 ? ['Running', 'time left unknown'] : ['Waiting', 'no data coming in'];
+    return Number(stats.download_rate) > 0 ? ['Running', 'time left unknown'] : whyNothingComes(stats);
+}
+
+function whyNothingComes(stats) {
+    // What the other engines are busy with
+    const work = { unpacking: 'Unpacking', repairing: 'Repairing', checking: 'Checking', 'finding streams': 'Starting',
+        'joining audio and video': 'Finishing' }[stats.state];
+    if (work) return [work, { Starting: 'finding the video', Finishing: 'joining audio and video' }[work] || 'the files'];
+    if (stats.state === 'waiting in queue') return ['Waiting', 'in the queue of another user'];
+    if (stats.state === 'looking for sources') return ['Waiting', 'nobody found who has it yet'];
+    if (stats.num_seeds == null || stats.state !== 'downloading' || stats.kind !== 'Torrent') return ['Waiting', 'no data coming in'];
+    if (!Number(stats.num_peers)) return ['Waiting', 'nobody found who has it yet'];
+    return ['Waiting', Number(stats.num_seeds) ? 'connected, but nobody is sending' : 'nobody connected has all of it'];
 }
 
 const transferStats = new Map();
 function renderTransferLead(row) {
     const lead = row.querySelector('.lead');
     if (!lead) return;
-    const [text, note] = leadText(row.dataset.status, transferStats.get(row.dataset.transferId));
+    const stats = transferStats.get(row.dataset.transferId);
+    const [text, note] = leadText(row.dataset.status, stats && { ...stats, kind: row.querySelector('.meta-cell span')?.textContent });
     lead.textContent = text;
     row.querySelector('.lead-note').textContent = note;
 }
@@ -652,17 +673,25 @@ async function addTransfer() {
     }
 }
 
-async function uploadTorrent() {
+let uploading = false;
+async function uploadTorrent(dropped) {
     const fileInput = document.querySelector('#torrent-file-input');
     const resultSpan = document.querySelector('#upload-filename');
-    if (!fileInput || !fileInput.files.length) return;
+    const files = Array.from(dropped || fileInput?.files || []);
+    if (!files.length) return;
+    if (uploading) { showToast('Wait until the other files are added.', 'info'); return; }
+    uploading = true;
 
-    const files = Array.from(fileInput.files);
     const destination = document.querySelector('#add-destination')?.value.trim() || '';
     const profile = document.querySelector('#add-profile')?.value || '';
     const results = [];
     let succeeded = 0, known = 0;
     for (const file of files) {
+        if (dropped && !/\.(torrent|nzb)$/i.test(file.name)) {
+            results.push(`${file.name}: not a .torrent or .nzb file`);
+            if (resultSpan) resultSpan.textContent = results.join(' | ');
+            continue;
+        }
         const formData = new FormData();
         formData.append('torrent_file', file);
         formData.append('destination', destination);
@@ -689,7 +718,7 @@ async function uploadTorrent() {
     }
     showAddedToast(succeeded, known, files.length - succeeded - known);
     fileInput.value = '';
-    if (!succeeded) return;
+    if (!succeeded) { uploading = false; return; }
     sessionStorage.removeItem(filterKey);
     // The list only shows new transfers after a reload. What went wrong stays readable.
     if (succeeded < files.length) sessionStorage.setItem('tf-add-results', JSON.stringify({ sources: '', message: results.join(' | ') }));
@@ -713,6 +742,43 @@ document.addEventListener('DOMContentLoaded', () => {
         if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); addTransfer(); }
     });
     updateSourceBox();
+});
+
+// Files and links can be dropped anywhere on the page. Files are added at once, links go into the box.
+document.addEventListener('DOMContentLoaded', () => {
+    const overlay = document.getElementById('drop-overlay'), box = document.getElementById('add-source');
+    if (!overlay || !box) return;
+    let own = false;  // A row or link of this page is being dragged
+    let leaving = null;
+    const wanted = event => {
+        const has = type => event.dataTransfer?.types.includes(type);
+        if (own || document.querySelector('dialog[open]')) return false;
+        return has('Files') || ((has('text/uri-list') || has('text/plain')) && !event.target.closest?.('input'));
+    };
+    const hide = () => { clearTimeout(leaving); overlay.hidden = true; };
+    document.addEventListener('dragstart', event => { own = !event.defaultPrevented; });
+    document.addEventListener('dragend', () => { own = false; });
+    document.addEventListener('dragover', event => {
+        if (!wanted(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+        overlay.hidden = false;
+        // This event repeats while something is over the page, so its end means that it left
+        clearTimeout(leaving);
+        leaving = setTimeout(hide, 500);
+    });
+    document.addEventListener('drop', event => {
+        if (!wanted(event)) { own = false; return; }
+        event.preventDefault();
+        hide();
+        if (event.dataTransfer.files.length) { uploadTorrent(event.dataTransfer.files); return; }
+        const links = (event.dataTransfer.getData('text/uri-list') || event.dataTransfer.getData('text/plain'))
+            .split(/\r?\n/).filter(line => line.trim() && !line.startsWith('#')).join('\n');
+        if (!links) return;
+        box.value = [box.value.trimEnd(), links].filter(Boolean).join('\n');
+        updateSourceBox();
+        box.focus();
+    });
 });
 
 function showToast(message, type = 'info') {
@@ -1193,10 +1259,16 @@ function updateDashboardStats(transferId, stats) {
     const progress = Math.max(0, Math.min(100, Number(stats.progress || 0) * 100));
     row.querySelector('.progress-bar-fill').style.width = `${progress}%`;
     row.querySelector('.progress-text').textContent = `${progress.toFixed(1)}%`;
-    row.querySelector('.size-cell').textContent = Number(stats.total_bytes) > 0 ? formatBytes(stats.total_bytes) : 'Size unknown';
-    row.querySelector('.speed-cell').textContent = stats.state === 'checking files' ? ''
-        : status === 'seeding' ? `↑ ${formatSpeed(stats.upload_rate)}`
-        : status === 'running' ? `↓ ${formatSpeed(stats.download_rate)}` : '';
+    const total = Number(stats.total_bytes) || 0, checking = stats.state === 'checking files';
+    row.querySelector('.size-cell').textContent = total <= 0 ? 'Size unknown'
+        : progress >= 100 || checking ? formatBytes(total)
+        : `${formatBytes(stats.downloaded_bytes ?? total * progress / 100)} of ${formatBytes(total)}`;
+    const up = `↑ ${formatSpeed(stats.upload_rate || 0)}`;
+    row.querySelector('.speed-cell').textContent = checking ? '' : status === 'seeding' ? up
+        : status === 'running' ? `↓ ${formatSpeed(stats.download_rate)}${Number(stats.upload_rate) > 0 ? `  ${up}` : ''}` : '';
+    const uploaded = Number(stats.uploaded_bytes) || 0;
+    row.querySelector('.shared-text').textContent = !uploaded ? ''
+        : `Uploaded ${formatBytes(uploaded)}${total > 0 ? ` (ratio ${(uploaded / total).toFixed(2)})` : ''}`;
     const seeds = Number(stats.num_seeds) || 0, peers = Number(stats.num_peers) || 0;
     row.querySelector('.peer-cell').textContent = seeds || peers
         ? `${seeds} ${seeds === 1 ? 'seed' : 'seeds'}, ${peers} ${peers === 1 ? 'peer' : 'peers'}` : '';
@@ -1298,7 +1370,7 @@ function askDelete(title, name = '') {
 
 async function deleteTransfer(id) {
     const row = Array.from(document.querySelectorAll('tr[data-transfer-id]')).find(item => item.dataset.transferId === String(id));
-    const choice = await askDelete('Delete this transfer?', row?.querySelector('.transfer-name').textContent.trim());
+    const choice = await askDelete('Delete this transfer?', row?.querySelector('.transfer-name a').title);
     if (!choice) return;
     try {
         const response = await fetch(`/api/transfers/${encodeURIComponent(id)}/delete?keep_data=${choice === 'keep'}`,

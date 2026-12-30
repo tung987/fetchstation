@@ -2,12 +2,19 @@
   <p class="transfer-totals"><span><b id="total-down">0 B/s</b> down</span><span><b id="total-up">0 B/s</b> up</span>{{#free_space}}<span><b>{{free_space}}</b> free</span>{{/free_space}}</p>
 </div>
 
-<div class="add-panel">
+<div class="add-panel" id="add-panel">
   <div class="add-panel-row">
-    <textarea id="add-source" rows="1" spellcheck="false" autocomplete="off" placeholder="Magnet links, URLs or eD2k links, one per line" aria-label="Transfer sources, one per line" class="add-input add-sources"></textarea>
-    <input type="text" id="add-destination" placeholder="Default folder" aria-label="Destination" class="add-input add-dest">
-    <select id="add-profile" class="add-input" aria-label="Transfer profile" hidden><option value="">No profile</option></select>
+    <textarea id="add-source" rows="1" spellcheck="false" autocomplete="off" placeholder="Paste links, or drop files anywhere" title="Magnet links, URLs or eD2k links, one per line. .torrent and .nzb files can be dropped on this page." aria-label="Transfer sources, one per line" class="add-input add-sources"></textarea>
+    <label class="btn upload-label" for="torrent-file-input">Choose files</label>
+    <button class="btn btn-primary" id="add-button" onclick="addTransfer()">Add Transfer</button>
+  </div>
+  <!-- After the row, so that its label can show where the keyboard is -->
+  <input type="file" id="torrent-file-input" accept=".torrent,.nzb,application/x-bittorrent,application/x-nzb" multiple class="upload-input" aria-label="Choose .torrent or .nzb files" onchange="uploadTorrent()">
+  <div class="add-panel-row add-options">
+    <label for="add-destination">Save in</label>
+    <input type="text" id="add-destination" placeholder="Default folder" class="add-input add-dest">
     <button class="btn" onclick="window.open('/dir','tf-directory-browser')">Browse</button>
+    <select id="add-profile" class="add-input add-dest" aria-label="Transfer profile" hidden><option value="">No profile</option></select>
     <script>
     window.addEventListener('message', function(e) {
       if (e.origin === window.location.origin && e.data && e.data.type === 'tf-directory-selected' && typeof e.data.path === 'string') {
@@ -15,18 +22,11 @@
       }
     });
     </script>
-    <button class="btn btn-primary" id="add-button" onclick="addTransfer()">Add Transfer</button>
   </div>
-  <div class="add-panel-row add-panel-upload">
-    <label class="upload-label" for="torrent-file-input">
-      <span class="upload-icon">📁</span>
-      <span class="upload-text">Upload .torrent or .nzb file</span>
-    </label>
-    <input type="file" id="torrent-file-input" accept=".torrent,.nzb,application/x-bittorrent,application/x-nzb" multiple class="upload-input" onchange="uploadTorrent()">
-    <span id="upload-filename" class="upload-filename"></span>
-  </div>
+  <p id="upload-filename" class="upload-filename" role="status"></p>
   <div id="add-toast" class="toast hidden"></div>
 </div>
+<div class="drop-overlay" id="drop-overlay" hidden><p><b>Drop to add</b><span>.torrent files, .nzb files or links</span></p></div>
 
 <div class="bulk-bar" id="bulk-bar">
   <span id="bulk-count"></span>
@@ -57,18 +57,20 @@
 </div>
 {{/transfers}}
 <div>
-<table class="transfer-list" id="dashboard-transfers" role="presentation">
+<table class="transfer-list" id="dashboard-transfers" data-slots="{{slots}}" role="presentation">
   <tbody role="list" aria-label="Transfers">
   {{#transfers}}
     <tr data-transfer-id="{{id}}" data-status="{{status_class}}" data-folder="{{folder}}" class="transfer-row" role="listitem">
       <td role="presentation" class="drag-cell"><span class="drag-handle" draggable="true" title="Drag to reorder" aria-hidden="true">⠿</span></td>
       <td role="presentation" class="check-cell" data-column="select"><input type="checkbox" class="transfer-check" value="{{id}}" aria-label="Select {{name}}"></td>
       <td role="presentation" class="lead-cell" data-column="status"><strong class="lead">{{status}}</strong> <span class="lead-note"></span><span class="visually-hidden status-badge status-{{status_class}}">{{status}}</span>{{#reason}}<small class="wait-reason">{{reason}}</small>{{/reason}}</td>
-      <td role="presentation" class="transfer-name" data-column="name"><a href="/transfers/{{id}}" title="{{name}}">{{name}}</a></td>
+      <td role="presentation" class="transfer-name" data-column="name"><a href="/transfers/{{id}}" title="{{name}}">{{title}}</a></td>
+      {{#has_tags}}<td role="presentation" class="tag-cell" data-column="details">{{#tags}}<span>{{.}}</span>{{/tags}}</td>{{/has_tags}}
       <td role="presentation" class="progress-cell" data-column="progress"><div class="progress-bar-container"><div class="progress-bar-fill" style="width:0%"></div></div><span class="progress-text">0.0%</span></td>
       <td role="presentation" class="size-cell" data-column="size"></td>
       <td role="presentation" class="speed-cell" data-column="speed"></td>
       <td role="presentation" class="peer-cell" data-column="peers"></td>
+      <td role="presentation" class="meta-cell" data-column="details">{{#kind}}<span>{{kind}}</span>{{/kind}}{{#added}}<span>Added <time data-timestamp="{{added}}">{{added_text}}</time></span>{{/added}}{{#destination}}<span>In {{destination}}</span>{{/destination}}<span class="shared-text"></span></td>
       <td role="presentation" class="transfer-actions" data-column="actions"></td>
     </tr>
   {{/transfers}}

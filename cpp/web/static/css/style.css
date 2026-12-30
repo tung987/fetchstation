@@ -335,33 +335,20 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
 /* --- Add transfer panel ------------------------------------------------------ */
 .add-panel-row { display: flex; align-items: center; gap: var(--tf-space-2); }
 .add-input { flex: 1; min-width: 0; }
-.add-dest { max-width: 220px; }
-.add-sources { flex: 2; resize: vertical; max-height: 40vh; overflow-y: auto; white-space: pre; font-family: inherit; }
-.add-panel-upload {
-    display: flex;
-    margin-top: var(--tf-space-3);
-    padding-top: var(--tf-space-3);
-    border-top: 1px solid var(--tf-border);
-    align-items: center;
-    gap: var(--tf-space-3);
-}
-.upload-label {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--tf-space-2);
-    padding: 0.4rem 0.9rem;
-    background: var(--tf-bg-canvas);
-    border: 1px dashed var(--tf-border-strong);
-    border-radius: var(--tf-radius-md);
-    cursor: pointer;
-    font-size: 0.875rem;
-    color: var(--tf-text-secondary);
-    transition: border-color .15s ease, background-color .15s ease, color .15s ease;
-}
-.upload-label:hover { border-color: var(--tf-accent); background: var(--tf-accent-soft); color: var(--tf-accent-ink); }
-.upload-icon { font-size: 1.05rem; }
+.add-dest { max-width: 420px; }
+.add-sources { flex: 1; resize: vertical; max-height: 40vh; overflow-y: auto; white-space: pre; font-family: inherit; }
+.add-panel-row .btn { min-height: var(--tf-control-compact); }
+.add-options { margin-top: var(--tf-space-2); font-size: 0.8125rem; }
+.add-options label { margin: 0; font-size: inherit; font-weight: 400; color: var(--tf-text-secondary); white-space: nowrap; }
+.upload-label { margin: 0; cursor: pointer; white-space: nowrap; }
 .upload-input { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); border: 0; }
-.upload-filename { font-size: 0.8125rem; color: var(--tf-text-muted); font-style: italic; }
+.upload-filename { margin: var(--tf-space-2) 0 0; font-size: 0.8125rem; color: var(--tf-text-secondary); overflow-wrap: anywhere; }
+.upload-filename:empty { display: none; }
+.add-panel:has(.upload-input:focus-visible) .upload-label { outline: 2px solid var(--tf-border-focus); outline-offset: 2px; }
+/* Takes no pointer events, so that what is dropped still reaches the page */
+.drop-overlay { position: fixed; inset: var(--tf-space-3); z-index: 900; display: grid; place-items: center; pointer-events: none; border: 2px dashed var(--tf-accent); border-radius: var(--tf-radius-lg); background: color-mix(in srgb, var(--tf-bg-surface) 88%, transparent); }
+.drop-overlay p { margin: 0; text-align: center; color: var(--tf-text-secondary); }
+.drop-overlay b { display: block; font-size: 1.25rem; color: var(--tf-text); }
 
 /* --- Tables (primitive) ------------------------------------------------------ */
 .table, .transfer-table, .admin-table, .dense-table { width: 100%; border-collapse: collapse; color: var(--tf-text); font-size: 0.875rem; }
@@ -395,14 +382,16 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
 .table-wrapper { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: var(--tf-radius-md); }
 .wait-reason { display: block; margin-top: 4px; font-size: 0.8125rem; line-height: 1.35; color: var(--tf-warning-ink); }
 
+.page-header:has(.transfer-totals) h1 { font-size: 1.25rem; }
 /* The transfer list: each row starts with the time that is left */
 .transfer-totals { display: flex; flex-wrap: wrap; gap: 2px var(--tf-space-5); margin: 0; color: var(--tf-text-secondary); font-variant-numeric: tabular-nums; }
 .transfer-totals b { font-weight: 600; color: var(--tf-text); }
 .transfer-list, .transfer-list tbody { display: block; width: 100%; }
 .transfer-row {
     display: grid; align-items: center; gap: 6px var(--tf-space-4);
-    grid-template: "drag check lead name name name actions" auto "drag check lead bar bar bar actions" auto
-                   "drag check lead size speed peers actions" auto / auto auto 156px auto auto minmax(0, 1fr) auto;
+    grid-template: "drag check lead name name name actions" auto "drag check lead tags tags tags actions" auto
+                   "drag check lead bar bar bar actions" auto "drag check lead size speed peers actions" auto
+                   "drag check lead meta meta meta actions" auto / auto auto 140px auto auto minmax(0, 1fr) auto;
     padding: var(--tf-space-4) var(--tf-space-2); border-top: 1px solid var(--tf-border);
 }
 .transfer-row:last-child { border-bottom: 1px solid var(--tf-border); }
@@ -412,14 +401,14 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
 .drag-cell { grid-area: drag; }
 .check-cell { grid-area: check; }
 .lead-cell { grid-area: lead; position: relative; }
-.lead { display: block; font-size: 1.375rem; line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.lead-note { font-size: 0.875rem; color: var(--tf-text-secondary); }
+.lead { display: block; font-size: 1.125rem; line-height: 1.25; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.lead-note { font-size: 0.8125rem; color: var(--tf-text-secondary); }
 .transfer-row[data-status=seeding] .lead, .transfer-row[data-status=completed] .lead { color: var(--tf-success-ink); }
 .transfer-row[data-status=paused] .lead, .transfer-row[data-status=queued] .lead { color: var(--tf-text-secondary); }
 .transfer-row[data-status=failed] .lead { color: var(--tf-danger-ink); }
 .transfer-name { grid-area: name; }
 /* Up to three lines: release names are long, and what tells them apart is often at the end */
-.transfer-name a { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; font-size: 1rem; line-height: 1.4; font-weight: 600; color: var(--tf-text); }
+.transfer-name a { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; font-size: 0.9375rem; line-height: 1.4; font-weight: 600; color: var(--tf-text); }
 .transfer-name a:hover { color: var(--tf-accent); }
 .progress-cell { grid-area: bar; display: flex; align-items: center; gap: var(--tf-space-3); }
 .progress-cell .progress-bar-container { flex: 1; }
@@ -427,6 +416,10 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
 .transfer-row[data-status=seeding] .progress-bar-fill, .transfer-row[data-status=completed] .progress-bar-fill { background: var(--tf-success); }
 .transfer-row:is([data-status=paused], [data-status=queued]) .progress-bar-fill { background: var(--tf-text-muted); }
 .transfer-row[data-status=failed] .progress-bar-fill { background: var(--tf-danger); }
+.tag-cell { grid-area: tags; display: flex; flex-wrap: wrap; gap: 4px; }
+.tag-cell span { padding: 1px 7px; border-radius: var(--tf-radius-sm); background: var(--tf-neutral-soft); color: var(--tf-neutral-ink); font-size: 0.75rem; line-height: 1.5; }
+.meta-cell { grid-area: meta; display: flex; flex-wrap: wrap; gap: 2px var(--tf-space-4); font-size: 0.8125rem; color: var(--tf-text-muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.meta-cell span:empty { display: none; }
 .size-cell { grid-area: size; }
 .speed-cell { grid-area: speed; }
 .peer-cell { grid-area: peers; }
@@ -454,7 +447,9 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
 .drag-handle:active { cursor: grabbing; }
 .transfer-check, #select-all { width: 16px; height: 16px; }
 .speed-cell, .size-cell, .progress-text { font-variant-numeric: tabular-nums; }
-.speed-cell, .size-cell, .peer-cell { font-size: 0.875rem; color: var(--tf-text-secondary); white-space: nowrap; }
+.speed-cell { white-space: pre; }
+.speed-cell, .size-cell, .peer-cell { font-size: 0.8125rem; color: var(--tf-text-secondary); }
+.size-cell, .peer-cell { white-space: nowrap; }
 
 /* --- Badges and status indicators --------------------------------------------- */
 .badge, .status-badge {
@@ -665,10 +660,10 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
     .container, .main-content { padding: var(--tf-space-4); }
     .card, .detail-card, .admin-section, .stat-card { padding: var(--tf-space-4); }
     .add-panel-row { flex-direction: column; align-items: stretch; }
-    .add-dest { max-width: none; }
+    .add-options { flex-direction: row; flex-wrap: wrap; align-items: center; }
     .transfer-row {
-        grid-template: "lead lead lead check" auto "name name name name" auto "bar bar bar bar" auto
-                       "size speed peers peers" auto "actions actions actions actions" auto / auto auto minmax(0, 1fr) auto;
+        grid-template: "lead lead lead check" auto "name name name name" auto "tags tags tags tags" auto "bar bar bar bar" auto
+                       "size speed speed speed" auto "peers peers peers peers" auto "meta meta meta meta" auto "actions actions actions actions" auto / auto auto minmax(0, 1fr) auto;
         padding: var(--tf-space-4) 0; gap: var(--tf-space-2) var(--tf-space-3);
     }
     .drag-cell { display: none; }

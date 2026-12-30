@@ -82,6 +82,16 @@ public:
     }
 
     // ── Dashboard (table + add panel) ────────────────────────────────────
+    // What a row of the transfer list tells besides the full name
+    struct TransferDetails
+    {
+        std::string title;              // The readable one, or empty for the full name
+        std::vector<std::string> tags;  // Such as "1080p"
+        std::string kind;               // Such as "Torrent"
+        std::string added, added_text;  // For the page script, and for people without it
+        std::string folder;             // Below the download folder
+    };
+
     static std::string dashboard_template(
         const std::vector<std::string>& transfer_ids,
         const std::vector<std::string>& sources,
@@ -95,7 +105,9 @@ public:
         const std::string& page_end = "",
         const std::vector<std::string>& reasons = {},  // Why transfers wait, if they do
         const std::vector<std::string>& folders = {},  // Where the Files page shows them
-        const std::string& free_space = "")
+        const std::string& free_space = "",
+        const std::vector<TransferDetails>& details = {},
+        int slots = 0)  // How many run at once, or 0 for any number
     {
         int active = 0, queued = 0, paused = 0, completed = finished_completed, failed = finished_failed, seeding = 0;
         Json::Value data;
@@ -114,8 +126,22 @@ public:
             transfer["id"] = transfer_ids[i];
             transfer["name"] = sources[i];  // The page shortens it to fit
             if (i < reasons.size()) transfer["reason"] = reasons[i];
+            transfer["title"] = sources[i];
+            if (i < details.size())
+            {
+                const auto& more = details[i];
+                if (!more.title.empty()) transfer["title"] = more.title;
+                transfer["has_tags"] = !more.tags.empty();
+                transfer["tags"] = Json::arrayValue;
+                for (const auto& tag : more.tags) transfer["tags"].append(tag);
+                transfer["kind"] = more.kind;
+                transfer["added"] = more.added;
+                transfer["added_text"] = more.added_text;
+                transfer["destination"] = more.folder;
+            }
             data["transfers"].append(transfer);
         }
+        data["slots"] = slots;
         data["active"] = active;
         data["queued"] = queued;
         data["paused"] = paused;

@@ -276,6 +276,13 @@ public:
         return true;
     }
 
+    // How many transfers run at once, or 0 for any number
+    int slots() const
+    {
+        std::lock_guard lock(mutex_);
+        return policy_.queue_enabled ? std::max(0, policy_.max_concurrent) : 0;
+    }
+
     // Start queued transfers until the queue is empty or the slots are full.
     // Returns the number started.
     int dispatch_all()

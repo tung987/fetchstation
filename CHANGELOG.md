@@ -2,6 +2,22 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.6.0
+
+### Added
+
+- Films and series are listed with a readable title, such as **Paper Plane (2026)**, and the
+  quality, source and languages below it. The full name is shown if the title is unclear or
+  two transfers would look the same, and when pointing at a title. Files are not renamed.
+- Each transfer also tells how much of it is done, its upload speed, how much was uploaded with
+  the ratio, what kind it is, when it was added and into which folder below the download folder.
+- `.torrent` and `.nzb` files and links can be dropped anywhere on the Transfers page.
+- Transfers that wait say why, such as that nobody with the file was found.
+
+### Changed
+
+- Links and files are added in one box. Titles and times in the list are smaller.
+
 ## 2.5.0
 
 ### Changed

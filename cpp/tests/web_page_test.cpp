@@ -484,7 +484,7 @@ TEST(StaticAssets, TorrentUploadProcessesEachFileSeparately)
 {
     StaticAssetServer server;
     const auto js = server.serve_sse_client();
-    EXPECT_NE(js.find("Array.from(fileInput.files)"), std::string::npos);
+    EXPECT_NE(js.find("Array.from(dropped || fileInput?.files || [])"), std::string::npos);
     EXPECT_NE(js.find("for (const file of files)"), std::string::npos);
     EXPECT_NE(js.find("formData.append('torrent_file', file)"), std::string::npos);
     EXPECT_NE(js.find("results.join(' | ')"), std::string::npos);
@@ -618,6 +618,84 @@ TEST(TemplateEngine, DashboardKeepsLongNamesWhole)
     const auto html = TemplateEngine::dashboard_template({"t1"}, {name}, {"/downloads"}, {"Running"});
     EXPECT_NE(html.find(">" + name + "</a>"), std::string::npos);
     EXPECT_EQ(SharedControllerBase::display_name("a" + name), "a" + name.substr(0, 54) + "...");  // Cut between characters
+}
+
+TEST(TemplateEngine, DashboardTellsMoreAboutATransfer)
+{
+    TemplateEngine::TransferDetails details{"Paper Plane (2026)", {"1080p", "<b>"}, "Torrent", "2026-01-02T03:04Z", "2026-01-02 03:04 UTC", "Films/New"};
+    const auto html = TemplateEngine::dashboard_template({"t1", "t2"}, {"Paper.Plane.2026.1080p", "plain.iso"}, {"/d", "/d"},
+        {"Running", "Queued"}, "", "", "{}", 0, 0, "", {}, {}, "", {details, {}}, 3);
+    EXPECT_NE(html.find("title=\"Paper.Plane.2026.1080p\">Paper Plane (2026)</a>"), std::string::npos);
+    EXPECT_NE(html.find("<span>1080p</span><span>&lt;b&gt;</span>"), std::string::npos);
+    EXPECT_NE(html.find("<time data-timestamp=\"2026-01-02T03:04Z\">2026-01-02 03:04 UTC</time>"), std::string::npos);
+    EXPECT_NE(html.find("<span>In Films/New</span>"), std::string::npos);
+    EXPECT_NE(html.find("data-slots=\"3\""), std::string::npos);
+    EXPECT_NE(html.find("title=\"plain.iso\">plain.iso</a>"), std::string::npos);
+    EXPECT_EQ(html.find("tag-cell", html.find("tag-cell") + 1), std::string::npos);
+}
+
+TEST(DashboardController, DescribesTransfers)
+{
+    using tf::infrastructure::web::DashboardController;
+    const auto root = std::filesystem::temp_directory_path() / ("fs-details-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(root / "Films");
+    tf::domain::Transfer transfer;
+    transfer.source = "magnet:?xt=urn:btih:abc";
+    transfer.destination = (root / "Films").string();
+    transfer.created_at = std::chrono::system_clock::time_point(std::chrono::seconds(1767323045));
+    auto details = DashboardController::details_of(root, transfer, "Paper.Plane.2026.1080p.BluRay-GRP");
+    EXPECT_EQ(details.title, "Paper Plane (2026)");
+    EXPECT_EQ(details.tags, (std::vector<std::string>{"1080p", "Blu-ray"}));
+    EXPECT_EQ(details.kind, "Torrent");
+    EXPECT_EQ(details.added, "2026-01-02T03:04Z");
+    EXPECT_EQ(details.folder, "Films");
+    EXPECT_EQ(DashboardController::folder_name(root, root.string()), "");
+    EXPECT_EQ(DashboardController::folder_name(root, "/etc"), "");
+
+    // Two that would look the same keep their full names, a third does not
+    std::vector all{details, details, DashboardController::details_of(root, transfer, "Paper.Plane.2026.720p.WEBRip-GRP")};
+    DashboardController::tell_apart(all);
+    EXPECT_EQ(all[0].title, "");
+    EXPECT_EQ(all[1].title, "");
+    EXPECT_EQ(all[2].title, "Paper Plane (2026)");
+    std::filesystem::remove_all(root);
+}
+
+TEST(ReleaseTitle, ReadsNamesOfFilmsAndSeries)
+{
+    using tf::infrastructure::ReleaseTitleReader;
+    using Tags = std::vector<std::string>;
+    const auto check = [](std::string_view name, const std::string& title, const Tags& tags) {
+        const auto result = ReleaseTitleReader::read(name);
+        ASSERT_TRUE(result.has_value()) << name;
+        EXPECT_EQ(result->title, title) << name;
+        EXPECT_EQ(result->tags, tags) << name;
+    };
+    check("【example.com】星河列车[简繁英字幕].Star.River.Train.2026.1080p.BluRay.x264.Atmos-GRP", "星河列车 Star River Train (2026)",
+          {"1080p", "Blu-ray", "H.264", "Dolby Atmos", "简繁英字幕"});
+    check("The.Dark.Web.2018.2160p.UHD.BluRay.x265.10bit.HDR10+.DTS-HD.MA.5.1-GRP", "The Dark Web (2018)",
+          {"4K", "Blu-ray", "H.265", "10-bit", "HDR10+", "DTS-HD"});
+    check("1917.2019.1080p.WEB-DL.DDP5.1.H.264.mkv", "1917 (2019)", {"1080p", "WEB-DL", "Dolby Digital+", "H.264"});
+    check("Blade.Runner.2049.2017.1080p", "Blade Runner 2049 (2017)", {"1080p"});
+    check("Dr. Strangelove 1964 1080p", "Dr. Strangelove (1964)", {"1080p"});
+    check("Film.2019.Extended.Cut.1080p", "Film (2019) Extended Cut", {"1080p"});
+    check("S.W.A.T.2017.S01E02.Cuchillo.1080p.AMZN.WEB-DL", "S.W.A.T (2017) S01E02 Cuchillo", {"1080p", "WEB-DL"});
+    check("Show.S01E01-E08.720p", "Show S01E01-E08", {"720p"});
+    check("Late.Show.2024.05.12.1080p", "Late Show 2024-05-12", {"1080p"});
+    check("[SubsPlease] Some Anime - 05 (1080p) [ABCD1234].mkv", "Some Anime - 05", {"1080p"});
+    check("[Paper Plane] 2019 1080p", "Paper Plane (2019)", {"1080p"});
+    check("片名.2026.第02集.1080p.WEB-DL", "片名 (2026) 第02集", {"1080p", "WEB-DL"});
+}
+
+TEST(ReleaseTitle, LeavesOtherNamesAlone)
+{
+    using tf::infrastructure::ReleaseTitleReader;
+    for (const auto* name : {"", "ubuntu-24.04-desktop-amd64.iso", "holiday photos 2024.zip", "4K.Video.Downloader.2024.x64", "S01E02.mkv",
+                             "[]", "【", "[", "......1080p", "BT: 1111111111111111",
+                             // The part that tells them apart would be lost
+                             "Film.2010.1080p.BluRay.CD1", "片名.2026.1080p.第02集", "[Group][Title][1080p][01]"})
+        EXPECT_FALSE(ReleaseTitleReader::read(name).has_value()) << name;
+    EXPECT_FALSE(ReleaseTitleReader::read(std::string(10000, 'a') + ".2020.1080p").has_value());
 }
 
 TEST(SharedControllerBase, NamesTransfersForPeople)

@@ -18,7 +18,7 @@ project, not maintained by the original authors.
 - BitTorrent and magnet links, HTTP(S), FTP(S), SFTP, SCP, YouTube, eD2k with Kad, and Usenet with
   repair and unpacking.
 - Queue with limits, priorities, reordering, seeding rules and saved profiles.
-- Torrent search, RSS feeds, watched folders, `.torrent` and `.nzb` uploads.
+- Torrent search, RSS feeds, watched folders, `.torrent` and `.nzb` uploads, also by drag and drop.
 - Torrent creation.
 
 Some YouTube videos are [refused by YouTube](docs/installation.md#protocol-notes),

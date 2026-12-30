@@ -237,7 +237,7 @@ public:
         const std::string theme = b["theme"].asString();
         const std::string language = b["language"].asString();
         const auto& columns = b["hidden_columns"];
-        const std::vector<std::string> allowed = {"indicator", "select", "name", "size", "progress", "speed", "peers", "status", "actions"};
+        const std::vector<std::string> allowed = {"indicator", "select", "name", "size", "progress", "speed", "peers", "details", "status", "actions"};
         bool valid = (rows == 10 || rows == 25 || rows == 50 || rows == 100) &&
             (date == "relative" || date == "absolute" || date == "iso") &&
             (theme == "dark" || theme == "light" || theme == "auto") && language == "en" && columns.isArray();

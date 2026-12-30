@@ -4,12 +4,15 @@
 #include "shared_controller_base.hpp"
 #include "directory_browser_controller.hpp"
 #include "../persistence/sqlite_link_repository.hpp"
+#include "../release_title.hpp"
 
 #include "../../application/transfer_service.hpp"
 #include "../../application/transfer_scheduler.hpp"
 #include <json/json.h>
 #include "../../application/user_repository.hpp"
 #include "../../domain/transfer.hpp"
+
+#include <map>
 
 namespace tf::infrastructure::web
 {
@@ -50,6 +53,56 @@ public:
         return "/dir?path=" + DirectoryBrowserController::encode(relative.string());
     }
 
+    // The destination of a transfer below the download folder, or nothing for that folder itself.
+    static std::string folder_name(const std::filesystem::path& root, const std::string& destination)
+    {
+        if (root.empty() || destination.empty()) return {};
+        std::error_code error;
+        const auto base = std::filesystem::weakly_canonical(std::filesystem::absolute(root), error);
+        if (error) return {};
+        const auto full = std::filesystem::weakly_canonical(base / destination, error);
+        if (error) return {};
+        auto name = full.lexically_relative(base).string();
+        while (name.ends_with('/')) name.pop_back();
+        return name.empty() || name.front() == '.' ? "" : name;
+    }
+
+    static TemplateEngine::TransferDetails details_of(const std::filesystem::path& root, const tf::domain::Transfer& transfer, const std::string& name)
+    {
+        TemplateEngine::TransferDetails result;
+        if (auto release = ReleaseTitleReader::read(name))
+        {
+            result.title = std::move(release->title);
+            result.tags = std::move(release->tags);
+        }
+        using tf::application::SourceType;
+        switch (tf::application::classify_source(transfer.source))
+        {
+            case SourceType::BitTorrent: result.kind = "Torrent"; break;
+            case SourceType::YouTube: result.kind = "YouTube"; break;
+            case SourceType::Ed2k: result.kind = "eD2k"; break;
+            case SourceType::Usenet: result.kind = "Usenet"; break;
+            case SourceType::Fetch: result.kind = "Direct download"; break;
+        }
+        const auto added = std::chrono::duration_cast<std::chrono::seconds>(transfer.created_at.time_since_epoch()).count();
+        if (added > 0)
+        {
+            result.added_text = SharedControllerBase::format_time(added);
+            result.added = result.added_text.substr(0, 10) + "T" + result.added_text.substr(11, 5) + "Z";
+        }
+        result.folder = folder_name(root, transfer.destination);
+        return result;
+    }
+
+    // Transfers that would look the same are shown with their full names.
+    static void tell_apart(std::vector<TemplateEngine::TransferDetails>& details)
+    {
+        std::map<std::pair<std::string, std::vector<std::string>>, int> seen;
+        for (const auto& item : details) if (!item.title.empty()) ++seen[{item.title, item.tags}];
+        for (auto& item : details)
+            if (const auto it = seen.find({item.title, item.tags}); it != seen.end() && it->second > 1) item.title.clear();
+    }
+
     void dashboard(
         const drogon::HttpRequestPtr& request,
         std::function<void(const drogon::HttpResponsePtr&)>&& callback)
@@ -75,6 +128,7 @@ public:
         std::vector<std::string> statuses;
         std::vector<std::string> reasons;
         std::vector<std::string> folders;
+        std::vector<TemplateEngine::TransferDetails> details;
 
         int completed = 0, failed = 0;  // Listed in the history instead
         std::vector<const tf::domain::Transfer*> seeding;  // Below the unfinished ones
@@ -89,6 +143,7 @@ public:
             if (transfer.status == tf::domain::TransferStatus::Failed) { ++failed; continue; }
             transfer_ids.push_back(transfer.id);
             sources.push_back(SharedControllerBase::transfer_name(transfer, scheduler_));
+            details.push_back(details_of(download_root_, transfer, sources.back()));
             destinations.push_back(transfer.destination);
             folders.push_back(folder_link(download_root_, transfer));
             statuses.push_back(SharedControllerBase::status_to_string(transfer.status));
@@ -99,11 +154,14 @@ public:
         {
             transfer_ids.push_back(transfer->id);
             sources.push_back(SharedControllerBase::transfer_name(*transfer, scheduler_));
+            details.push_back(details_of(download_root_, *transfer, sources.back()));
             destinations.push_back(transfer->destination);
             folders.push_back(folder_link(download_root_, *transfer));
             statuses.push_back("Seeding");
             reasons.push_back("");
         }
+
+        tell_apart(details);
 
         Json::Value stats_json(Json::objectValue);
         if (scheduler_)
@@ -117,6 +175,8 @@ public:
                 Json::Value item;
                 item["progress"] = s.progress;
                 item["total_bytes"] = Json::Int64(s.total_bytes);
+                item["downloaded_bytes"] = Json::Int64(s.downloaded_bytes);
+                item["uploaded_bytes"] = Json::Int64(s.uploaded_bytes);
                 item["download_rate"] = s.download_rate;
                 item["upload_rate"] = s.upload_rate;
                 item["state"] = s.state;
@@ -154,7 +214,7 @@ public:
 
         const std::string html = TemplateEngine::dashboard_template(
             transfer_ids, sources, destinations, statuses, username, csrf_token, stats_data, completed, failed, links_html, reasons,
-            folders, free_space);
+            folders, free_space, details, scheduler_ ? scheduler_->slots() : 0);
 
         // Use shared controller base response creation function
         auto response = SharedControllerBase::create_response(html);
