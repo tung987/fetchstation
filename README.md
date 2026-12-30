@@ -6,11 +6,11 @@ A complete rewrite in C++20 of the PHP application
 [TorrentFlux-NG](https://github.com/epsylon3/torrentflux). It is an independent
 project, not maintained by the original authors.
 
-![The Transfers page with running and finished downloads](docs/images/transfers.png)
+![The Transfers page with running, paused and seeding downloads](docs/images/transfers.png)
 
-| Files, light theme | On a phone |
+| The files of a transfer | On a phone |
 |---|---|
-| ![The Files page in the light theme](docs/images/files.png) | <img src="docs/images/phone.png" alt="The Transfers page on a phone" width="260"> |
+| ![The Files tab of a transfer, with the menu of a file open](docs/images/transfer-files.png)<br><br>**Files page, light theme**<br>![The Files page in the light theme](docs/images/files.png) | <img src="docs/images/phone.png" alt="The Transfers page on a phone" width="300"> |
 
 ## Features
 
@@ -18,14 +18,17 @@ project, not maintained by the original authors.
 - BitTorrent and magnet links, HTTP(S), FTP(S), SFTP, SCP, YouTube, eD2k with Kad, and Usenet with
   repair and unpacking.
 - Queue with limits, priorities, reordering, seeding rules and saved profiles.
-- Torrent search, RSS feeds, watched folders, `.torrent` and `.nzb` uploads, also by drag and drop.
+- Several links at once, `.torrent` and `.nzb` uploads, also by drag and drop.
+- Torrent search (TorrentClaw needs a free API key), RSS feeds and watched folders.
 - Torrent creation.
 
 Some YouTube videos are [refused by YouTube](docs/installation.md#protocol-notes),
 and Usenet needs an account with a provider. See all [known limits](docs/status.md#known-limits).
 
 ### Web interface
-- Live transfer list with details, files, peers and logs for each transfer.
+- Live transfer list with readable titles, time left and speed; filter it by downloading, paused or
+  seeding, sort it, or drag it into your own order.
+- A page for each transfer: files with priorities, checksums, peers, speed charts, log and settings.
 - Copy, move, rename and delete files and folders in the browser.
 - Video and music player in the Files page, with subtitles.
 - File browser with download, streaming, move, rename, extract and checksums.
@@ -84,7 +87,7 @@ The details, such as folder permissions and moving earlier downloads, are in
 
 ## First steps
 
-1. Paste a link or choose a `.torrent` file on the **Transfers** page.
+1. Paste links on the **Transfers** page, or drop `.torrent` and `.nzb` files anywhere on it.
 2. Find the result under **Files**.
 3. Add RSS feeds and users under **Administration**. No feeds are set up at first.
 4. Forward ports 6881 (BitTorrent, TCP and UDP) and 4662 (eD2k, TCP) on your
