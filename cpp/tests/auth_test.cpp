@@ -158,6 +158,26 @@ TEST(AuthenticationService, LoginFailsWithInvalidPassword)
     EXPECT_FALSE(session.has_value());
 }
 
+// Otherwise the time that an answer takes tells which names exist.
+TEST(AuthenticationService, LoginTakesAsLongForUnknownNames)
+{
+    class Counting final : public tf::application::PasswordHasher
+    {
+    public:
+        std::string hash(std::string_view) override { ++work; return "x"; }
+        bool verify(std::string_view, const std::string&) override { ++work; return false; }
+        int work{0};
+    } hasher;
+    TestUserRepository user_repo;
+    TestSessionRepository session_repo;
+    user_repo.save(tf::domain::User{.id = "user-1", .username = "alice", .password_hash = "x"});
+    tf::application::DefaultAuthenticationService service(user_repo, session_repo, hasher);
+    EXPECT_FALSE(service.login("alice", "wrong"));
+    EXPECT_EQ(hasher.work, 1);
+    EXPECT_FALSE(service.login("nobody", "wrong"));
+    EXPECT_EQ(hasher.work, 2);
+}
+
 TEST(AuthenticationService, LogoutRemovesSession)
 {
     TestUserRepository user_repo;

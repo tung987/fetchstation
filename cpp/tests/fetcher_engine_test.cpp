@@ -57,6 +57,47 @@ TEST_F(FetcherEngineTest, DownloadsFileAndReportsCompletion)
     EXPECT_EQ(events.back(), TransferEventType::Completed);
 }
 
+TEST_F(FetcherEngineTest, KeepsUsersOffTheLocalNetwork)
+{
+    HttpServer server([&](const Request& request) { return HttpServer::file(request, "internal"); });
+    struct Restore { ~Restore() { tf::infrastructure::HttpClient::set_local_access({}); } } restore;
+    tf::infrastructure::HttpClient::set_local_access([](const std::string& user) { return user == "admin"; });
+    LibcurlFetcherEngine engine(bus);
+    const auto began = std::chrono::steady_clock::now();
+    engine.start(transfer("a", server.url("/status")));
+    ASSERT_EQ(wait_for_end(engine, "a"), TransferStatus::Failed);
+    EXPECT_NE(engine.error("a").find("own network"), std::string::npos) << engine.error("a");
+    EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::seconds(3)) << "no use in trying again";
+    auto allowed = transfer("b", server.url("/status"));
+    allowed.owner_user_id = "admin";
+    engine.start(allowed);
+    EXPECT_EQ(wait_for_end(engine, "b"), TransferStatus::Completed) << engine.error("b");
+}
+
+TEST(PublicAddress, TellsTheInternetFromLocalNetworks)
+{
+    const auto is_public = [](const std::string& text) {
+        sockaddr_storage storage{};
+        if (text.find(':') == std::string::npos)
+        {
+            storage.ss_family = AF_INET;
+            EXPECT_EQ(::inet_pton(AF_INET, text.c_str(), &reinterpret_cast<sockaddr_in&>(storage).sin_addr), 1) << text;
+        }
+        else
+        {
+            storage.ss_family = AF_INET6;
+            EXPECT_EQ(::inet_pton(AF_INET6, text.c_str(), &reinterpret_cast<sockaddr_in6&>(storage).sin6_addr), 1) << text;
+        }
+        return tf::infrastructure::is_public_address(reinterpret_cast<const sockaddr*>(&storage));
+    };
+    for (const auto* address : {"0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.169.254", "172.16.50.1", "172.31.255.255", "192.168.1.1",
+                                "198.18.0.1", "224.0.0.1", "255.255.255.255", "::", "::1", "fe80::1", "fd00::1", "ff02::1",
+                                "::ffff:127.0.0.1", "::ffff:192.168.1.1", "64:ff9b::a00:1", "2002:7f00:1::"})
+        EXPECT_FALSE(is_public(address)) << address;
+    for (const auto* address : {"1.1.1.1", "100.128.0.1", "172.15.0.1", "172.32.0.1", "192.167.0.1", "2606:4700::1111", "::ffff:8.8.8.8"})
+        EXPECT_TRUE(is_public(address)) << address;
+}
+
 TEST_F(FetcherEngineTest, FollowsRedirects)
 {
     HttpServer server([&](const Request& request) {

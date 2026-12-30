@@ -1,6 +1,7 @@
 #pragma once
 
 #include "directory_browser_controller.hpp"
+#include "file_access.hpp"
 #include "shared_controller_base.hpp"
 #include "../../application/file_copier.hpp"
 #include "../../application/transfer_repository.hpp"
@@ -44,7 +45,7 @@ public:
                         tf::application::TransferScheduler* scheduler = nullptr,
                         tf::application::FileCopier* copier = nullptr)
         : root_(std::filesystem::absolute(std::move(root))),
-          transfers_(transfers), users_(users), scheduler_(scheduler), copier_(copier) {}
+          users_(users), scheduler_(scheduler), copier_(copier), access_(root_, transfers, users, scheduler) {}
 
     // Whether a file or folder may get this name.
     static bool valid_name(const std::string& name)
@@ -167,21 +168,9 @@ public:
         cb(SharedControllerBase::create_json_response(result));
     }
 
-    static bool resolve(const std::filesystem::path& root, const std::string& value,
-                        std::filesystem::path& result)
+    static bool resolve(const std::filesystem::path& root, const std::string& value, std::filesystem::path& result)
     {
-        if (value.empty()) return false;
-        const auto input = std::filesystem::path(value);
-        if (input.is_absolute())
-        {
-            std::error_code ec;
-            const auto base = std::filesystem::weakly_canonical(root, ec);
-            if (ec) return false;
-            const auto relative = input.lexically_relative(base);
-            if (relative.empty() || *relative.begin() == "..") return false;
-            return DirectoryBrowserController::resolve(base, relative.generic_string(), result);
-        }
-        return DirectoryBrowserController::resolve(root, value, result);
+        return FileAccess::resolve(root, value, result);
     }
 
     void move_page(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) { page(req, std::move(cb), "move"); }
@@ -235,10 +224,10 @@ public:
 private:
     using Callback = std::function<void(const drogon::HttpResponsePtr&)>;
     std::filesystem::path root_;
-    tf::application::TransferRepository& transfers_;
     tf::application::UserRepository& users_;
     tf::application::TransferScheduler* scheduler_;
     tf::application::FileCopier* copier_;
+    FileAccess access_;
 
     bool is_admin(const drogon::HttpRequestPtr& req)
     {
@@ -315,24 +304,9 @@ private:
     bool authorized(const drogon::HttpRequestPtr& request, const std::string& transfer_id,
                     const std::string& value, std::filesystem::path& file)
     {
-        if (!resolve(root_, value, file)) return false;
-        const auto user = users_.find_by_id(SharedControllerBase::get_user_id(request));
-        if (!user) return false;
-        const bool admin = user->role == tf::domain::UserRole::Admin;
-        if (!transfer_id.empty())
-        {
-            const auto transfer = transfers_.find_by_id(transfer_id);
-            if (!transfer || (transfer->owner_user_id != user->id && !admin) ||
-                transfer->status != tf::domain::TransferStatus::Completed) return false;
-            std::filesystem::path destination;
-            if (!resolve(root_, transfer->destination, destination)) return false;
-            if (file == destination) return true;
-            const auto relative = file.lexically_relative(destination);
-            return !relative.empty() && *relative.begin() != ".." &&
-                   std::filesystem::is_directory(destination);
-        }
-        // Unassociated paths are only available to administrators.
-        return admin;
+        const auto found = access_.open(request, transfer_id).find(value);
+        if (found) file = *found;
+        return found.has_value();
     }
 
     static int extract(const std::string& type, const std::filesystem::path& source,
@@ -481,7 +455,7 @@ else:
                 error(cb, drogon::k400BadRequest, "Use another name, without a slash.");
                 return;
             }
-            if (!authorized(req, json["transfer"].asString(), (source.parent_path() / name).string(), target))
+            if (!resolve(root_, (source.parent_path() / name).string(), target))
             {
                 error(cb, drogon::k403Forbidden, "Choose a folder inside Downloads.");
                 return;
@@ -489,16 +463,11 @@ else:
         }
         else
         {
+            // Everyone may add files to any folder, as with new transfers. Nothing is replaced.
             if (!json["destination"].isString() ||
                 !resolve(root_, json["destination"].asString(), target))
             {
                 error(cb, drogon::k403Forbidden, "Choose a folder inside Downloads.");
-                return;
-            }
-            if (action == "uncomp" &&
-                !authorized(req, json["transfer"].asString(), target.string(), target))
-            {
-                error(cb, drogon::k403Forbidden, "You cannot extract to that folder.");
                 return;
             }
         }

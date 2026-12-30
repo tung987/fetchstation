@@ -120,6 +120,82 @@ public:
         return (std::filesystem::path(transfer.destination) / *std::filesystem::path(files.front().name).begin()).string();
     }
 
+    struct StoredFile
+    {
+        std::string name;  // As the file list of the transfer shows it
+        std::filesystem::path path;
+    };
+
+    // The files that a user's completed transfers, or one of them, left on
+    // disk. Only what a transfer surely wrote counts: anyone can make a torrent
+    // that lists the files of others, or free a name that others use later.
+    std::vector<StoredFile> stored_files(const std::string& user_id, const std::string& transfer_id = "")
+    {
+        namespace fs = std::filesystem;
+        std::lock_guard lock(mutex_);
+        const auto real = [](const fs::path& path) {
+            std::error_code error;
+            const auto result = fs::weakly_canonical(path, error);
+            return error ? path.lexically_normal() : result.has_filename() ? result : result.parent_path();
+        };
+        const auto regular = [](const fs::path& path) {
+            std::error_code error;
+            return fs::is_regular_file(fs::symlink_status(path, error)) && !error;
+        };
+        const auto is_torrent = [&](const tf::domain::Transfer& transfer) {
+            return bittorrent_engine_ && engine_for(transfer.source) == bittorrent_engine_;
+        };
+        const auto all = transfer_manager_.list();
+        std::vector<StoredFile> result, unverified;
+        for (const auto& transfer : all)
+        {
+            if (transfer.owner_user_id != user_id || transfer.status != Status::Completed ||
+                (!transfer_id.empty() && transfer.id != transfer_id)) continue;
+            if (is_torrent(transfer))
+            {
+                for (const auto& file : bittorrent_engine_->files(transfer.id))
+                {
+                    if (file.priority == 0 || (file.size > 0 && file.progress < 1.0)) continue;
+                    fs::path path = fs::path(transfer.destination) / file.name;
+                    if (!transfer.output_path.empty())  // Renamed
+                    {
+                        const fs::path name(file.name);
+                        path = transfer.output_path;
+                        for (auto part = std::next(name.begin()); part != name.end(); ++part) path /= *part;
+                    }
+                    path = real(path);
+                    std::error_code error;
+                    if (regular(path) && fs::file_size(path, error) == static_cast<std::uintmax_t>(file.size) && !error)
+                        result.push_back({file.name, path});
+                }
+                continue;
+            }
+            if (transfer.output_path.empty()) continue;
+            const auto output = real(transfer.output_path);
+            if (regular(output)) unverified.push_back({output.filename().string(), output});
+            // The Usenet engine always makes a new folder, so all of it is this transfer's.
+            else if (usenet_engine_ && engine_for(transfer.source) == usenet_engine_ && output != real(transfer.destination))
+            {
+                std::error_code error;
+                for (fs::recursive_directory_iterator it(output, fs::directory_options::skip_permission_denied, error), end;
+                     !error && it != end; it.increment(error))
+                    if (regular(it->path())) unverified.push_back({it->path().lexically_relative(output.parent_path()).string(), it->path()});
+            }
+        }
+        if (unverified.empty()) return result;
+        std::vector<fs::path> others;
+        for (const auto& transfer : all)
+        {
+            if (transfer.owner_user_id == user_id) continue;
+            const auto stored = is_torrent(transfer) ? stored_path(transfer) : output_of(transfer);
+            if (!stored.empty()) others.push_back(real(stored));
+        }
+        for (auto& file : unverified)
+            if (std::none_of(others.begin(), others.end(), [&](const auto& other) { return FileMover::within(file.path, other); }))
+                result.push_back(std::move(file));
+        return result;
+    }
+
     void configure_moves(std::function<void(const std::string& source, const std::string& target)> handler) { on_move_ = std::move(handler); }
 
     // Move or rename a file or folder that no transfer is using, and let finished

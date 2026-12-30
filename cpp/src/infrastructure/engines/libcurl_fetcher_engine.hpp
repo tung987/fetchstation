@@ -33,6 +33,7 @@ protected:
     {
         HttpRequest request;
         request.url = job.transfer.source;
+        request.public_only = !HttpClient::may_use_local(job.transfer.owner_user_id);
         request.cookies = cookies_for(job.transfer);
         const auto part = partial_path(job.transfer);
         const auto result = HttpClient::download(request, part, job.control);

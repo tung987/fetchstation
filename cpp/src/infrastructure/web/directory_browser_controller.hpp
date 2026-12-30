@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../application/transfer_scheduler.hpp"
 #include "../../application/user_repository.hpp"
 #include "shared_controller_base.hpp"
 #include <drogon/HttpController.h>
@@ -8,6 +9,7 @@
 #include <cctype>
 #include <chrono>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -20,8 +22,9 @@ public:
     ADD_METHOD_TO(DirectoryBrowserController::browse, "/dir", drogon::Get);
     METHOD_LIST_END
 
-    DirectoryBrowserController(std::filesystem::path root, tf::application::UserRepository& users)
-        : root_(std::filesystem::absolute(std::move(root))), users_(users) {}
+    DirectoryBrowserController(std::filesystem::path root, tf::application::UserRepository& users,
+                               tf::application::TransferScheduler* scheduler = nullptr)
+        : root_(std::filesystem::absolute(std::move(root))), users_(users), scheduler_(scheduler) {}
 
     // Percent-encode a path for a link, keeping its slashes.
     static std::string encode(const std::string& input)
@@ -91,7 +94,22 @@ public:
             callback(response);
             return;
         }
+        const auto user = users_.find_by_id(SharedControllerBase::get_user_id(request));
+        const bool admin = user && user->role == tf::domain::UserRole::Admin;
+        const auto base = std::filesystem::weakly_canonical(root_);
+        // Others see only their own finished downloads and the folders above them.
+        std::set<std::filesystem::path> own;
+        if (!admin && user && scheduler_)
+            for (const auto& file : scheduler_->stored_files(user->id))
+                for (auto path = file.path; path != base && path.has_relative_path() && own.insert(path).second; path = path.parent_path()) {}
+        const auto shown = [&](const std::filesystem::path& path) { return admin || own.contains(path); };
         std::error_code ec;
+        if (!admin && dir != base && (!shown(dir) || !std::filesystem::is_directory(dir, ec)))
+        {
+            // The same answer whether it exists or not
+            callback(drogon::HttpResponse::newRedirectionResponse("/dir"));
+            return;
+        }
         if (!std::filesystem::is_directory(dir, ec))
         {
             auto response = drogon::HttpResponse::newHttpResponse();
@@ -99,7 +117,6 @@ public:
             callback(response);
             return;
         }
-        const auto base = std::filesystem::weakly_canonical(root_);
         const auto relative = dir.lexically_relative(base);
         Json::Value data;
         data["crumbs"] = Json::arrayValue;
@@ -113,9 +130,8 @@ public:
             crumb["name"] = component.string();
             data["crumbs"].append(crumb);
         }
-        const auto user = users_.find_by_id(SharedControllerBase::get_user_id(request));
         // Others reach their own files through their transfers.
-        data["can_manage"] = user && user->role == tf::domain::UserRole::Admin;
+        data["can_manage"] = admin;
         if (relative != ".")
         {
             data["has_parent"] = true;
@@ -139,7 +155,7 @@ public:
         for (const auto& entry : entries)
         {
             std::filesystem::path checked;
-            if (!resolve(base, entry.path().lexically_relative(base).generic_string(), checked))
+            if (!resolve(base, entry.path().lexically_relative(base).generic_string(), checked) || !shown(checked))
                 continue;
             std::error_code type_error;
             const bool folder = entry.is_directory(type_error);
@@ -165,7 +181,7 @@ public:
                      !walk_error && walk != finish; walk.increment(walk_error))
                 {
                     std::filesystem::path safe;
-                    if (!resolve(base, walk->path().lexically_relative(base).generic_string(), safe))
+                    if (!resolve(base, walk->path().lexically_relative(base).generic_string(), safe) || !shown(safe))
                     {
                         walk.disable_recursion_pending();
                         continue;
@@ -225,5 +241,6 @@ private:
 
     std::filesystem::path root_;
     tf::application::UserRepository& users_;
+    tf::application::TransferScheduler* scheduler_;
 };
 }

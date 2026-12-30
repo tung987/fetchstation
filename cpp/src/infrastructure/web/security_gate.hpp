@@ -11,6 +11,7 @@
 #include <cctype>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace tf::infrastructure::web
 {
@@ -30,6 +31,11 @@ public:
     // https_port: where to send requests that arrive without HTTPS; 0 accepts them.
     static void install(tf::application::AuthenticationService& auth_service, int https_port = 0)
     {
+        // Drogon would otherwise serve files from the working folder, downloads
+        // included, as pages of this site. Everything has a controller here.
+        drogon::app().setDocumentRoot("/dev/null").setFileTypes({}).setImplicitPageEnable(false);
+        drogon::app().enableServerHeader(false);
+
         drogon::app().registerPreRoutingAdvice(
             [&auth_service, https_port](const drogon::HttpRequestPtr& request,
                             drogon::AdviceCallback&& respond,
@@ -44,6 +50,7 @@ public:
         drogon::app().registerPostHandlingAdvice(
             [](const drogon::HttpRequestPtr& request,
                const drogon::HttpResponsePtr& response) {
+                for (const auto& [name, value] : kHeaders) response->addHeader(name, value);
                 if (!request->attributes()->find("fs_session_restored")) return;
                 response->addCookie(SharedControllerBase::session_cookie(
                     request, request->attributes()->get<std::string>("fs_session_id")));
@@ -81,11 +88,21 @@ public:
         // Drogon matches routes case-insensitively, so this must as well.
         std::transform(path.begin(), path.end(), path.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (path == "/maketorrent" || path.starts_with("/api/maketorrent")) return true;  // Shares any file with the world
         return path == "/admin" || path.starts_with("/admin/") ||
                path == "/api/admin" || path.starts_with("/api/admin/");
     }
 
 private:
+    // The pages have scripts of their own in them, so the policy cannot forbid
+    // those. It keeps out other sites: their scripts, frames and form targets.
+    static constexpr std::array<std::pair<const char*, const char*>, 4> kHeaders{{
+        {"Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                                    "img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"},
+        {"X-Frame-Options", "DENY"},
+        {"X-Content-Type-Options", "nosniff"},
+        {"Referrer-Policy", "same-origin"}}};
+
     // Health checks stay on HTTP. A reverse proxy says itself that it uses HTTPS.
     static drogon::HttpResponsePtr require_https(const drogon::HttpRequestPtr& request, int https_port)
     {

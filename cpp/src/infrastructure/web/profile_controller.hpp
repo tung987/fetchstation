@@ -167,8 +167,8 @@ public:
         user->password_hash = hasher_.hash(new_password);
         user->must_change_password = false;
         users_.save(*user);
-        // Anyone could have signed in with the initial password before.
-        if (auto* sessions = SharedControllerBase::get_auth_service(); first && sessions)
+        // Someone else may have signed in with the old password.
+        if (auto* sessions = SharedControllerBase::get_auth_service())
             sessions->end_other_sessions(user->id, req->attributes()->get<std::string>("fs_session_id"));
         Json::Value result;
         result["success"] = true;

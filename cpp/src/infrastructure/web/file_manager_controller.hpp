@@ -1,6 +1,7 @@
 #pragma once
 
 #include "directory_browser_controller.hpp"
+#include "file_access.hpp"
 #include "shared_controller_base.hpp"
 #include "../../application/transfer_repository.hpp"
 #include "../../application/user_repository.hpp"
@@ -32,9 +33,10 @@ public:
 
     FileManagerController(std::filesystem::path root,
                           tf::application::TransferRepository& transfers,
-                          tf::application::UserRepository& users)
+                          tf::application::UserRepository& users,
+                          tf::application::TransferScheduler* scheduler = nullptr)
         : root_(std::filesystem::absolute(std::move(root))),
-          transfers_(transfers), users_(users) {}
+          transfers_(transfers), access_(root_, transfers, users, scheduler) {}
 
     struct SfvEntry
     {
@@ -187,15 +189,18 @@ public:
         Json::Value results(Json::arrayValue);
         try
         {
+            const auto grant = access_.open(req, transfer_id);
             for (const auto& entry : parse_sfv(input))
             {
+                const auto listed = (sfv.parent_path() / entry.name).string();
                 std::filesystem::path target;
-                if (!authorized(req, transfer_id, (sfv.parent_path() / entry.name).string(), target))
+                if (!FileAccess::resolve(root_, listed, target))
                     throw std::invalid_argument("unsafe SFV filename");
+                const bool allowed = grant.find(listed).has_value();  // Otherwise as if it were not there
                 Json::Value item;
                 item["file"] = entry.name;
                 item["expected_crc"] = hex(entry.expected);
-                const auto actual = std::filesystem::is_regular_file(target) ? file_crc32(target) : std::nullopt;
+                const auto actual = allowed && std::filesystem::is_regular_file(target) ? file_crc32(target) : std::nullopt;
                 item["actual_crc"] = actual ? hex(*actual) : "";
                 item["status"] = !actual ? "missing" : *actual == entry.expected ? "ok" : "fail";
                 results.append(item);
@@ -212,7 +217,7 @@ public:
 private:
     std::filesystem::path root_;
     tf::application::TransferRepository& transfers_;
-    tf::application::UserRepository& users_;
+    FileAccess access_;
 
     static std::string hex(uint32_t value)
     {
@@ -231,27 +236,10 @@ private:
     bool authorized(const drogon::HttpRequestPtr& req, const std::string& transfer_id,
                     const std::string& value, std::filesystem::path& path)
     {
-        if (!SharedControllerBase::is_authenticated(req) || value.empty()) return false;
-        if (!DirectoryBrowserController::resolve(root_, value, path))
-        {
-            const auto absolute = std::filesystem::path(value);
-            const auto base = std::filesystem::weakly_canonical(root_);
-            if (!absolute.is_absolute() || !DirectoryBrowserController::resolve(
-                    root_, absolute.lexically_relative(base).generic_string(), path)) return false;
-        }
-        if (path == std::filesystem::weakly_canonical(root_)) return false;
-        const auto user = users_.find_by_id(SharedControllerBase::get_user_id(req));
-        if (!user) return false;
-        if (user->role == tf::domain::UserRole::Admin) return true;
-        if (transfer_id.empty()) return false;
-        const auto transfer = transfers_.find_by_id(transfer_id);
-        if (!transfer || transfer->owner_user_id != user->id) return false;
-        std::filesystem::path destination;
-        if (!DirectoryBrowserController::resolve(root_, transfer->destination, destination)) return false;
-        if (path == destination) return true;
-        const auto relative = path.lexically_relative(destination);
-        return std::filesystem::is_directory(destination) &&
-               !relative.empty() && *relative.begin() != "..";
+        const auto found = access_.open(req, transfer_id).find(value);
+        if (!found || *found == std::filesystem::weakly_canonical(root_)) return false;
+        path = *found;
+        return true;
     }
 
     static std::string mime(const std::filesystem::path& path)

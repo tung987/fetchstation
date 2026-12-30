@@ -283,7 +283,7 @@ document.getElementById('profile-password-form').addEventListener('submit', asyn
                 'X-FS-CSRF': document.querySelector('meta[name="csrf-token"]').content},
       body: JSON.stringify({current_password: current, new_password: next})
     });
-    message.textContent = response.ok ? 'Password changed' : 'Password change failed';
+    message.textContent = response.ok ? 'Password changed. Other devices are signed out.' : 'Password change failed';
     if (response.ok) this.reset();
   } catch (_) { message.textContent = 'Password change failed'; }
 });

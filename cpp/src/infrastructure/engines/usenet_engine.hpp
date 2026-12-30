@@ -221,6 +221,7 @@ private:
             {
                 HttpRequest request;
                 request.url = job.transfer.source;
+                request.public_only = !HttpClient::may_use_local(job.transfer.owner_user_id);
                 const auto part = partial_path(job.transfer, "nzbpart");
                 const auto result = HttpClient::download(request, part, job.control);
                 job.control.downloaded = job.control.total = 0;

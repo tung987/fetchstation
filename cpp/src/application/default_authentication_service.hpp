@@ -35,6 +35,7 @@ public:
         auto user = user_repository_.find_by_username(username);
         if (!user.has_value())
         {
+            password_hasher_.hash(password);  // As slow as a wrong password, so that the time tells nothing
             return std::nullopt;
         }
 

@@ -358,6 +358,29 @@ TEST_F(TorrentTransfer, RemovesOnlyItsOwnData)
     EXPECT_TRUE(std::filesystem::exists(target.path / "other.txt"));
 }
 
+// Anyone can make a torrent that lists the files of others.
+TEST_F(TorrentTransfer, NeverReplacesOrDeletesFilesThatItDidNotDownload)
+{
+    std::ofstream(target.path / "shared.bin") << "from someone else";
+    LibTorrentEngine engine(bus, state.path);
+    const auto item = transfer("get", target.path);
+    EXPECT_FALSE(engine.remove_data(item)) << "not started yet";
+    EXPECT_EQ(download(engine), TransferStatus::Failed);
+    EXPECT_NE(engine.error("get").find("shared.bin"), std::string::npos) << engine.error("get");
+    EXPECT_FALSE(engine.remove_data(item));
+    EXPECT_TRUE(read_file(target.path / "shared.bin") == "from someone else");
+
+    // Of a magnet link the names are only known later.
+    auto magnet = transfer("magnet", target.path);
+    magnet.source = "magnet:?xt=urn:btih:" + engine.torrent_id(item) + "&x.pe=127.0.0.1:" + std::to_string(seeder.listen_port());
+    engine.start(magnet);
+    EXPECT_EQ(wait_for_end(engine, "magnet"), TransferStatus::Failed);
+    EXPECT_NE(engine.error("magnet").find("shared.bin"), std::string::npos) << engine.error("magnet");
+    EXPECT_TRUE(read_file(target.path / "shared.bin") == "from someone else");
+    std::filesystem::remove(target.path / "shared.bin");
+    EXPECT_TRUE(engine.remove_data(item)) << "nothing in the way";
+}
+
 TEST_F(TorrentTransfer, IsDeletedWhereItWasMovedTo)
 {
     LibTorrentEngine engine(bus, state.path);
@@ -369,6 +392,8 @@ TEST_F(TorrentTransfer, IsDeletedWhereItWasMovedTo)
     engine.release("get");
     EXPECT_FALSE(engine.status("get").has_value());
     ASSERT_EQ(engine.files("get").size(), 1u);  // From its saved state
+    EXPECT_EQ(engine.files("get")[0].progress, 1.0);
+    EXPECT_NE(engine.files("get")[0].priority, 0);
 
     TemporaryDirectory other;
     std::filesystem::rename(target.path / "shared.bin", other.path / "shared.bin");

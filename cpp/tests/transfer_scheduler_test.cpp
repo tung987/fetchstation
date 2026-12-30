@@ -1435,12 +1435,17 @@ public:
         return it == statuses.end() ? std::nullopt : std::optional(it->second);
     }
     bool seeding(const std::string& id) override { return shared.contains(id); }
-    std::vector<TorrentFileEntry> files(const std::string& id) override { return {{names[id] + "/film.mkv", 1, 1.0, 4}}; }
+    std::vector<TorrentFileEntry> files(const std::string& id) override
+    {
+        const auto it = listed.find(id);
+        return it != listed.end() ? it->second : std::vector<TorrentFileEntry>{{names[id] + "/film.mkv", 1, 1.0, 4}};
+    }
     void release(const std::string& id) override { released.push_back(id); }
     bool remove_data(const Transfer&) override { return true; }
 
     std::unordered_map<std::string, TransferStatus> statuses;
     std::unordered_map<std::string, std::string> names;
+    std::unordered_map<std::string, std::vector<TorrentFileEntry>> listed;
     std::set<std::string> shared;
     std::vector<std::string> released;
 };
@@ -1484,6 +1489,30 @@ protected:
     TransferScheduler scheduler{queue, manager, bus, &engine, &fetcher, nullptr, nullptr};
 };
 } // namespace
+
+// Anyone can make a torrent that lists the files of others.
+TEST_F(MoveFilesTest, KnowsWhichFilesATorrentReallyWrote)
+{
+    torrent("t", "");
+    const auto found = [&] {
+        std::set<std::string> names;
+        for (const auto& file : scheduler.stored_files(now("t").owner_user_id, "t")) names.insert(file.path.lexically_relative(root).string());
+        return names;
+    };
+    const std::int64_t size = 12;  // Of "One/film.mkv", which is its own content
+    engine.listed["t"] = {{"One/film.mkv", size, 1.0, 4}, {"Two/film.mkv", size, 0.5, 4}, {"Films/Three/film.mkv", 20, 1.0, 0}, {"page.html", 0, 0.0, 4}};
+    EXPECT_EQ(found(), std::set<std::string>{"One/film.mkv"}) << "not incomplete ones, skipped ones or those of another size";
+    ASSERT_EQ(move("One", "Other/Uno"), "");
+    auto transfer = now("t");
+    transfer.destination = root.string();
+    transfer.output_path = (root / "Other/Uno").string();
+    repo.save(transfer);
+    engine.listed["t"].resize(1);
+    EXPECT_EQ(found(), std::set<std::string>{"Other/Uno/film.mkv"}) << "renamed";
+    transfer.status = TransferStatus::Failed;
+    repo.save(transfer);
+    EXPECT_TRUE(found().empty());
+}
 
 TEST_F(MoveFilesTest, NeverReplacesWhatIsThere)
 {

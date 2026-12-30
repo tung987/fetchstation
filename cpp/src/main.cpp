@@ -289,6 +289,10 @@ int main(int argc, char* argv[])
         : std::filesystem::path(config.state_dir);
     tf::infrastructure::HttpClient::set_known_hosts(
         std::filesystem::absolute(config.database_path).parent_path() / "known_hosts");
+    tf::infrastructure::HttpClient::set_local_access([&user_repo](const std::string& user_id) {
+        const auto user = user_repo.find_by_id(user_id);
+        return user && user->role == tf::domain::UserRole::Admin;
+    });
     std::unique_ptr<tf::infrastructure::engines::LibTorrentEngine> bt_engine;
     std::unique_ptr<tf::infrastructure::engines::LibcurlFetcherEngine> fetcher_engine;
     std::unique_ptr<tf::infrastructure::engines::YoutubeEngine> youtube_engine;
@@ -500,7 +504,7 @@ int main(int argc, char* argv[])
 
     // Configure Drogon app settings
     drogon::app().setClientMaxBodySize(50 * 1024 * 1024);  // 50 MB max upload
-    drogon::app().setUploadPath(server_settings["temp_dir"].asString());
+    drogon::app().setUploadPath(std::filesystem::absolute(server_settings["temp_dir"].asString()).string());
 
     // Require a session, admin role and CSRF token on every non-public route
     // The port that browsers use differs from the one here if Docker maps it to another.
@@ -546,11 +550,11 @@ int main(int argc, char* argv[])
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::HistoryController>(transfer_repo, user_repo, &scheduler));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::StatsController>(stats_repo, user_repo, transfer_repo));
     drogon::app().registerController(dashboard_ctrl);
-    drogon::app().registerController(std::make_shared<tf::infrastructure::web::DirectoryBrowserController>(config.download_root, user_repo));
+    drogon::app().registerController(std::make_shared<tf::infrastructure::web::DirectoryBrowserController>(config.download_root, user_repo, &scheduler));
     tf::application::FileCopier file_copier(config.download_root, [&](const std::filesystem::path& path) { return scheduler.incomplete(path); });
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileToolsController>(
         config.download_root, transfer_repo, user_repo, &scheduler, &file_copier));
-    drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileManagerController>(config.download_root, transfer_repo, user_repo));
+    drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileManagerController>(config.download_root, transfer_repo, user_repo, &scheduler));
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::TransferRssController>(transfer_service, &scheduler));
     drogon::app().registerController(transfer_detail_ctrl);
     drogon::app().registerController(event_stream_ctrl);

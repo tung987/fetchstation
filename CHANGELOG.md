@@ -2,6 +2,35 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.9.1
+
+Security fixes. Everyone should update, above all servers with several accounts.
+
+### Security
+
+- Downloaded files could be opened as pages of the site under `/downloads/`. A web page in a
+  torrent could then act in the name of whoever opened it, administrators included, and signed-in
+  users could read text, pictures and pages of others. Such addresses now answer 404.
+- Users who are not administrators could move, rename, read and extract files of others with the
+  tools of a transfer of their own. They now reach only the files that their finished transfers
+  really wrote.
+- Deleting a torrent with its files could delete files of others, if the torrent was made to list
+  their names. Only files that the torrent downloaded are deleted.
+- A new torrent no longer replaces other files that happen, or were chosen, to have the same
+  names. It fails with a message, and can be added again with another folder.
+- A new password signs out all other devices, also those with **Remember me**.
+- The Files page shows users who are not administrators only their own finished downloads, and
+  only administrators can make torrents.
+- Downloads of users who are not administrators no longer reach the server itself or its local
+  network, also not through a redirect. Administrators can still download from there.
+- Signing in takes as long for unknown usernames as for known ones, and pages are sent with
+  `Content-Security-Policy` and other protective headers.
+
+### Fixed
+
+- The Files tab of a transfer works for users who are not administrators, and for transfers that
+  are not saved directly in the download folder.
+
 ## 2.9.0
 
 ### Added

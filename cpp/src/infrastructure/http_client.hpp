@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -35,6 +36,7 @@ struct HttpRequest
     std::string post_body;
     std::string network_interface;  // Name or IP address to use for this request only
     std::string socks_proxy, socks_user, socks_password;  // host:port of a SOCKS5 proxy, which also resolves names
+    bool public_only{false};  // Refuse addresses on this server and its own network
 };
 
 // Shared between a download and the thread that observes or stops it.
@@ -50,6 +52,25 @@ struct DownloadStopped : std::runtime_error
 {
     DownloadStopped() : std::runtime_error("stopped") {}
 };
+
+// Whether an address belongs to the Internet, rather than to this server or
+// the network around it.
+inline bool is_public_address(const sockaddr* address)
+{
+    const auto public_v4 = [](const std::uint8_t* b) {
+        return !(b[0] == 0 || b[0] == 10 || b[0] == 127 || b[0] >= 224 || (b[0] == 100 && (b[1] & 0xC0) == 64) ||
+                 (b[0] == 169 && b[1] == 254) || (b[0] == 172 && (b[1] & 0xF0) == 16) || (b[0] == 192 && b[1] == 168) ||
+                 (b[0] == 192 && b[1] == 0 && b[2] == 0) || (b[0] == 198 && (b[1] & 0xFE) == 18));
+    };
+    if (address->sa_family == AF_INET)
+        return public_v4(reinterpret_cast<const std::uint8_t*>(&reinterpret_cast<const sockaddr_in*>(address)->sin_addr));
+    if (address->sa_family != AF_INET6) return false;
+    const auto* b = reinterpret_cast<const std::uint8_t*>(&reinterpret_cast<const sockaddr_in6*>(address)->sin6_addr);
+    static constexpr std::uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF}, nat64[12] = {0, 0x64, 0xFF, 0x9B};
+    if (std::memcmp(b, mapped, 12) == 0 || std::memcmp(b, nat64, 12) == 0) return public_v4(b + 12);
+    if (b[0] == 0x20 && b[1] == 0x02) return public_v4(b + 2);  // 6to4
+    return (b[0] & 0xE0) == 0x20;
+}
 
 // The server answered with a status that retrying will not change.
 struct HttpStatusError : std::runtime_error
@@ -116,7 +137,7 @@ public:
                 return size * count;
             });
         const auto code = perform(handle.easy, stop, nullptr);
-        if (code != CURLE_OK) throw std::runtime_error(curl_easy_strerror(code));
+        if (code != CURLE_OK) throw std::runtime_error(handle.refused ? kLocalAddress : curl_easy_strerror(code));
         const long status = response_code(handle.easy);
         if (status >= 300) throw HttpStatusError(status);
         return std::move(body.text);
@@ -128,6 +149,11 @@ public:
     // first contact and refused if its key is another one later, before any
     // password is sent. Call this before the first download.
     static void set_known_hosts(const std::filesystem::path& file) { known_hosts() = file.string(); }
+
+    // Who may download from this server's own network, by user id; everyone
+    // until this is set. Call it before the first download.
+    static void set_local_access(std::function<bool(const std::string&)> allowed) { local_access() = std::move(allowed); }
+    static bool may_use_local(const std::string& user_id) { return !local_access() || local_access()(user_id); }
 
     struct Result
     {
@@ -188,6 +214,13 @@ public:
 
 private:
     static constexpr int kMaxFailures = 5;
+    static constexpr const char* kLocalAddress = "This address is on the server's own network. Only administrators can download from there";
+
+    static std::function<bool(const std::string&)>& local_access()
+    {
+        static std::function<bool(const std::string&)> allowed;
+        return allowed;
+    }
 
     static std::string& known_hosts()
     {
@@ -207,6 +240,7 @@ private:
     {
         CURL* easy;
         curl_slist* headers{};
+        bool refused{false};
 
         explicit Handle(const HttpRequest& request)
         {
@@ -250,6 +284,18 @@ private:
                 in_addr address{};
                 const bool is_address = ::inet_pton(AF_INET, request.network_interface.c_str(), &address) == 1;
                 curl_easy_setopt(easy, CURLOPT_INTERFACE, ((is_address ? "host!" : "if!") + request.network_interface).c_str());
+            }
+            // Checked for every connection, so that neither a redirect nor a
+            // name that changes its address leads elsewhere.
+            if (request.public_only && request.socks_proxy.empty())
+            {
+                curl_easy_setopt(easy, CURLOPT_PROXY, "");  // One from the environment would hide the address
+                curl_easy_setopt(easy, CURLOPT_OPENSOCKETDATA, &refused);
+                curl_easy_setopt(easy, CURLOPT_OPENSOCKETFUNCTION, +[](void* user, curlsocktype, curl_sockaddr* address) -> curl_socket_t {
+                    if (is_public_address(&address->addr)) return ::socket(address->family, address->socktype | SOCK_CLOEXEC, address->protocol);
+                    *static_cast<bool*>(user) = true;
+                    return CURL_SOCKET_BAD;
+                });
             }
             if (!request.socks_proxy.empty())
             {
@@ -452,6 +498,7 @@ private:
                 });
         }
         const auto code = perform(handle.easy, control.stop, &control.rate_limit);
+        if (code != CURLE_OK && handle.refused) sink.error = kLocalAddress;
         sink.status = sink.http ? response_code(handle.easy) : 0;
         char* url = nullptr;
         if (curl_easy_getinfo(handle.easy, CURLINFO_EFFECTIVE_URL, &url) == CURLE_OK && url) sink.effective_url = url;

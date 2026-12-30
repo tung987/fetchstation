@@ -29,6 +29,15 @@ def screenshot(page, name):
     page.screenshot(path=f"{SCREENSHOTS_DIR}/{name}.png", full_page=True)
 
 
+def wait_until(page, condition, seconds=8):
+    """Like page.wait_for_function, which the content security policy forbids."""
+    for _ in range(seconds * 10):
+        if page.evaluate(condition):
+            return
+        page.wait_for_timeout(100)
+    raise TimeoutError(condition)
+
+
 def login(page):
     """Perform login via JS fetch and return (csrf_token, session_id)."""
     page.goto(f"{BASE}/login")
@@ -86,6 +95,8 @@ def run_tests():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(ignore_https_errors=True, viewport={"width": 1280, "height": 900})
+        blocked = []  # By the content security policy, which would break a page
+        context.on("console", lambda message: blocked.append(message.text) if "Content Security Policy" in message.text else None)
         page = context.new_page()
 
         # ================================================================
@@ -1011,9 +1022,9 @@ def run_tests():
                 page.goto(f"{BASE}/dir?path={os.path.basename(folder)}")
                 page.click("tr[data-name='One.wav'] .play")
                 try:
-                    page.wait_for_function("document.getElementById('audio').currentTime > 0.2", timeout=8000)
+                    wait_until(page, "document.getElementById('audio').currentTime > 0.2")
                     log("Music plays in the page", True)
-                    page.wait_for_function("document.getElementById('audio-title').textContent === 'Two.wav'", timeout=8000)
+                    wait_until(page, "document.getElementById('audio-title').textContent === 'Two.wav'")
                     log("The next song follows", True)
                 except Exception as error:
                     log("Music plays and the next song follows", False, str(error).splitlines()[0])
@@ -1115,7 +1126,7 @@ def run_tests():
             page.fill("#username-password", password)
             page.locator("#profile-username-message").evaluate("line => line.textContent = ''")
             page.click("#profile-username-form button")
-            page.wait_for_function("document.getElementById('profile-username-message').textContent !== ''")
+            wait_until(page, "document.getElementById('profile-username-message').textContent !== ''")
             shown_name = page.locator("#profile-username").inner_text()
             log(f"Username form says: {answer}", answer in page.locator("#profile-username-message").inner_text()
                 and (shown_name == name) == (password == PASSWORD))
@@ -1152,6 +1163,8 @@ def run_tests():
         r = api_call(page, "GET", "/api/profiles")
         log("Profiles API returns data", r["status"] == 200 and
             isinstance(r["body"], (list, dict)))
+
+        log("The content security policy blocks nothing of ours", not blocked, "; ".join(blocked[:3]))
 
         # ================================================================
         # SUMMARY

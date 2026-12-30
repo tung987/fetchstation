@@ -205,14 +205,14 @@ struct TestFixture
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::HistoryController>(*transfer_repo, *user_repo));
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::StatsController>(*stats_repo, *user_repo, *transfer_repo));
         drogon::app().registerController(dashboard_ctrl);
-        drogon::app().registerController(std::make_shared<tf::infrastructure::web::DirectoryBrowserController>(std::filesystem::temp_directory_path() / "tf-dir-browser-integration", *user_repo));
+        drogon::app().registerController(std::make_shared<tf::infrastructure::web::DirectoryBrowserController>(std::filesystem::temp_directory_path() / "tf-dir-browser-integration", *user_repo, monitor_scheduler.get()));
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileToolsController>(
             std::filesystem::temp_directory_path() / "tf-dir-browser-integration",
-            *transfer_repo, *user_repo, nullptr,
+            *transfer_repo, *user_repo, monitor_scheduler.get(),
             (copier = std::make_unique<tf::application::FileCopier>(std::filesystem::temp_directory_path() / "tf-dir-browser-integration")).get()));
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::FileManagerController>(
             std::filesystem::temp_directory_path() / "tf-dir-browser-integration",
-            *transfer_repo, *user_repo));
+            *transfer_repo, *user_repo, monitor_scheduler.get()));
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::TransferRssController>(*transfer_service));
         rss_repo = std::make_unique<tf::infrastructure::persistence::SqliteRssRepository>(*database);
         rss_downloader = std::make_unique<tf::infrastructure::RssDownloader>(*rss_repo);
@@ -2050,6 +2050,172 @@ TEST_F(WebIntegrationTest, FilesAreCopiedInTheBackground)
     EXPECT_EQ(post("/api/tools/copies/cancel", "{}").status_code, 400);
     EXPECT_TRUE(parse(http_get("/api/tools/copies", fixture_->session_cookie).body).empty());
     fs::remove_all(root / "copy-tools");
+}
+
+// An account that is not an administrator, signed in
+struct OrdinaryUser
+{
+    std::string id, session, csrf;
+    OrdinaryUser(TestFixture& fixture, const std::string& name) : id(name + "-id")
+    {
+        tf::domain::User user;
+        user.id = id;
+        user.username = name;
+        user.password_hash = fixture.hasher->hash("user-pass-1");
+        user.role = tf::domain::UserRole::User;
+        fixture.user_repo->save(user);
+        const auto answer = http_post("/api/auth/login", R"({"username":")" + name + R"(","password":"user-pass-1"})", "", "");
+        Json::Value json;
+        Json::Reader().parse(answer.body, json);
+        session = json["session_id"].asString();
+        csrf = json["csrf_token"].asString();
+    }
+};
+
+TEST_F(WebIntegrationTest, UsersReachOnlyFilesOfTheirOwnTransfers)
+{
+    namespace fs = std::filesystem;
+    fs::create_directories(fs::temp_directory_path() / "tf-dir-browser-integration/private");
+    const auto root = fs::canonical(fs::temp_directory_path() / "tf-dir-browser-integration");
+    fs::create_directories(root / "shelf");
+    std::ofstream(root / "private/secret.nfo") << "SECRET";
+    std::ofstream(root / "shelf/mine.nfo") << "MINE";
+    std::ofstream(root / "shelf/theirs.nfo") << "THEIRS";
+    OrdinaryUser user(*fixture_, "sam");
+    ASSERT_FALSE(user.session.empty());
+    const auto add = [&](const std::string& id, const std::string& owner, const fs::path& output) {
+        tf::domain::Transfer transfer;
+        transfer.id = id;
+        transfer.owner_user_id = owner;
+        transfer.source = "https://example.com/" + id;
+        transfer.destination = root.string() + "/";  // The whole download folder
+        transfer.output_path = output.string();
+        transfer.status = tf::domain::TransferStatus::Completed;
+        fixture_->transfer_repo->save(transfer);
+    };
+    add("sams", user.id, root / "shelf/mine.nfo");
+    add("sams-gone", user.id, root / "shelf/theirs.nfo");  // Deleted, and the name used by another since
+    add("other", "admin-test-001", root / "shelf/theirs.nfo");
+    const auto post = [&](const std::string& route, const std::string& body) {
+        return http_post(route, body, user.session, user.csrf).status_code;
+    };
+    for (const std::string transfer : {"sams", "sams-gone", "other", ""})
+        for (const std::string file : {"private/secret.nfo", "shelf/theirs.nfo", "shelf", "private", ""})
+        {
+            const auto query = "?transfer=" + transfer + "&path=" + file;
+            const auto json = [&](const std::string& key, const std::string& rest) {
+                return R"({"transfer":")" + transfer + R"(",")" + key + R"(":")" + file + "\"" + rest + "}";
+            };
+            EXPECT_EQ(http_get("/api/files/download" + query, user.session).status_code, 403) << query;
+            EXPECT_EQ(http_get("/api/files/stream" + query, user.session).status_code, 403) << query;
+            EXPECT_EQ(http_get("/api/tools/nfo" + query, user.session).status_code, 403) << query;
+            EXPECT_EQ(http_get("/tools/rename?transfer=" + transfer + "&file=" + file, user.session).status_code, 403) << query;
+            EXPECT_EQ(post("/api/tools/rename", json("source", R"(,"new_name":"x.txt")")), 403) << query;
+            EXPECT_EQ(post("/api/tools/move", json("source", R"(,"destination":"shelf/x.txt")")), 403) << query;
+            EXPECT_EQ(post("/api/tools/uncomp", json("archive_path", R"(,"destination":"shelf")")), 403) << query;
+            if (!file.empty()) { EXPECT_EQ(post("/api/files/delete", json("path", R"(,"recursive":true)")), 403) << query; }
+        }
+    EXPECT_TRUE(fs::exists(root / "private/secret.nfo"));
+    EXPECT_TRUE(fs::exists(root / "shelf/theirs.nfo"));
+
+    // Their own, by path or by the name in the file list
+    EXPECT_EQ(http_get("/api/files/download?transfer=sams&path=mine.nfo", user.session).body, "MINE");
+    EXPECT_EQ(http_get("/api/tools/nfo?transfer=sams&path=shelf/mine.nfo", user.session).body, "MINE");
+
+    // Names of others' files are not shown, nor whether they exist
+    const auto top = http_get("/dir", user.session);
+    EXPECT_EQ(top.status_code, 200);
+    EXPECT_NE(top.body.find("shelf"), std::string::npos);
+    EXPECT_NE(top.body.find("1 item<"), std::string::npos);
+    EXPECT_EQ(top.body.find("private"), std::string::npos);
+    const auto shelf = http_get("/dir?path=shelf", user.session).body;
+    EXPECT_NE(shelf.find("mine.nfo"), std::string::npos);
+    EXPECT_EQ(shelf.find("theirs.nfo"), std::string::npos);
+    EXPECT_EQ(http_get("/dir?path=private", user.session).status_code, 302);
+    EXPECT_EQ(http_get("/dir?path=missing", user.session).status_code, 302);
+    EXPECT_NE(http_get("/dir", fixture_->session_cookie).body.find("private"), std::string::npos);
+
+    EXPECT_EQ(post("/api/tools/rename", R"({"transfer":"sams","source":"mine.nfo","new_name":"renamed.nfo"})"), 200);
+    EXPECT_EQ(http_get("/api/files/download?transfer=sams&path=renamed.nfo", user.session).body, "MINE") << "still theirs";
+    EXPECT_EQ(post("/api/files/delete", R"({"transfer":"sams","path":"renamed.nfo"})"), 200);
+    EXPECT_FALSE(fs::exists(root / "shelf/renamed.nfo"));
+    fs::remove_all(root);
+}
+
+TEST_F(WebIntegrationTest, OnlyAdministratorsMakeTorrents)
+{
+    OrdinaryUser user(*fixture_, "tess");
+    EXPECT_EQ(http_get("/maketorrent", user.session).status_code, 403);
+    EXPECT_EQ(http_get("/MakeTorrent", user.session).status_code, 403);
+    EXPECT_EQ(http_post("/api/maketorrent", "{}", user.session, user.csrf).status_code, 403);
+    EXPECT_EQ(http_get("/api/maketorrent/download?id=x", user.session).status_code, 403);
+    EXPECT_EQ(http_get("/maketorrent", fixture_->session_cookie).status_code, 200);
+}
+
+// Files in the working folder, where downloads are by default, are not pages.
+TEST_F(WebIntegrationTest, NeverServesFilesFromTheWorkingFolder)
+{
+    namespace fs = std::filesystem;
+    const fs::path folder = "static-file-test";
+    fs::create_directories(folder);
+    for (const auto* name : {"index.html", "page.html", "note.txt", "script.js"}) std::ofstream(folder / name) << "LEAK";
+    for (const auto* path : {"", "/", "/index.html", "/page.html", "/note.txt", "/script.js"})
+    {
+        const auto answer = http_get("/static-file-test" + std::string(path), fixture_->session_cookie);
+        EXPECT_EQ(answer.status_code, 404) << path;
+        EXPECT_EQ(answer.body.find("LEAK"), std::string::npos) << path;
+    }
+    fs::remove_all(folder);
+}
+
+TEST_F(WebIntegrationTest, ANewPasswordEndsOtherSessions)
+{
+    OrdinaryUser user(*fixture_, "uma");
+    const auto other = fixture_->auth_service->login("uma", "user-pass-1");
+    const auto remembered = fixture_->auth_service->create_remember_token(user.id);
+    ASSERT_TRUE(other && remembered);
+    ASSERT_EQ(http_get("/api/profile", other->id).status_code, 200);
+    CURL* curl = curl_easy_init();
+    curl_slist* headers = curl_slist_append(nullptr, "Content-Type: application/json");
+    headers = curl_slist_append(headers, ("Cookie: fs_session=" + user.session).c_str());
+    headers = curl_slist_append(headers, ("X-FS-CSRF: " + user.csrf).c_str());
+    curl_easy_setopt(curl, CURLOPT_URL, "http://127.0.0.1:18080/api/profile/password");
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, R"({"current_password":"user-pass-1","new_password":"another-pass-2"})");
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char*, size_t size, size_t count, void*) -> size_t { return size * count; });
+    curl_easy_perform(curl);
+    long status = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
+    EXPECT_EQ(status, 200);
+    EXPECT_EQ(http_get("/api/profile", other->id).status_code, 401);
+    EXPECT_FALSE(fixture_->auth_service->login_with_remember_token(*remembered));
+    EXPECT_EQ(http_get("/api/profile", user.session).status_code, 200) << "this one stays";
+}
+
+TEST_F(WebIntegrationTest, SendsSecurityHeaders)
+{
+    for (const auto* path : {"/login", "/", "/api/profile", "/css/style.css"})
+    {
+        std::string headers;
+        CURL* curl = curl_easy_init();
+        curl_easy_setopt(curl, CURLOPT_URL, ("http://127.0.0.1:18080" + std::string(path)).c_str());
+        curl_easy_setopt(curl, CURLOPT_COOKIE, ("fs_session=" + fixture_->session_cookie).c_str());
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char*, size_t size, size_t count, void*) -> size_t { return size * count; });
+        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &headers);
+        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, +[](char* data, size_t size, size_t count, void* target) -> size_t {
+            for (std::size_t i = 0; i < size * count; ++i) *static_cast<std::string*>(target) += static_cast<char>(std::tolower(static_cast<unsigned char>(data[i])));
+            return size * count;
+        });
+        curl_easy_perform(curl);
+        curl_easy_cleanup(curl);
+        for (const auto* header : {"content-security-policy: default-src 'self'", "frame-ancestors 'none'", "x-frame-options: deny",
+                                   "x-content-type-options: nosniff", "referrer-policy: same-origin"})
+            EXPECT_NE(headers.find(header), std::string::npos) << path << ' ' << header;
+        EXPECT_EQ(headers.find("server:"), std::string::npos) << path;
+    }
 }
 
 TEST_F(WebIntegrationTest, FileToolsExtractsZipAndTarGz)

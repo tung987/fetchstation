@@ -210,6 +210,10 @@ curl -k -b cookies.txt -H "X-FS-CSRF: $token" -H 'Content-Type: application/json
 
 `/api/files/stream` answers `Range` requests with 206, so players can seek.
 
+Users who are not administrators must give their own finished `transfer` with these and the
+tools below, and reach only the files that it wrote. A path is relative to the download folder,
+or a name from `/api/transfers/{id}/files`. `/dir` lists only their own files.
+
 ## Tools
 
 | Method | Path | Inputs | Response | Auth | Handler |
@@ -227,9 +231,9 @@ curl -k -b cookies.txt -H "X-FS-CSRF: $token" -H 'Content-Type: application/json
 | GET | `/api/tools/copies` | None | JSON | Administrator | `file_tools_controller::copies` |
 | POST | `/api/tools/copies/cancel` | `id` (stops it, or removes one that has ended) | JSON | Administrator | `file_tools_controller::cancel_copy` |
 | GET | `/api/tools/nfo` | `path`, `transfer` | JSON | Session | `file_tools_controller::nfo` |
-| GET | `/maketorrent` | None | HTML | Session | `make_torrent_controller::maker_page` |
-| POST | `/api/maketorrent` | `add_as_transfer`, `path`, `piece_length`, `private`, `tracker_url`, `web_seeds` | JSON | Session | `make_torrent_controller::generate` |
-| GET | `/api/maketorrent/download` | `id` | Binary/file | Session | `make_torrent_controller::download` |
+| GET | `/maketorrent` | None | HTML | Admin | `make_torrent_controller::maker_page` |
+| POST | `/api/maketorrent` | `add_as_transfer`, `path`, `piece_length`, `private`, `tracker_url`, `web_seeds` | JSON | Admin | `make_torrent_controller::generate` |
+| GET | `/api/maketorrent/download` | `id` | Binary/file | Admin | `make_torrent_controller::download` |
 
 ## Stats
 
@@ -280,7 +284,7 @@ Old dashboard drafts, kept for comparison: `/prototype/a`, `/prototype/b`,
   `destination` means the default folder.
 - In file requests, `transfer` is the ID of the transfer that owns the file.
   It is needed, but may be empty for administrators.
-- Profile password changes use `current_password` and `new_password`.
+- Profile password changes use `current_password` and `new_password`, and end all other sessions of the user.
 - File operations are constrained by the configured download root.
 - The application supports both HTML pages and JSON APIs; use the
   documented response column to distinguish them.
