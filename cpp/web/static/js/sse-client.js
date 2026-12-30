@@ -541,6 +541,9 @@ function updateTransferRow(transferId, newStatus) {
         showWaitReason(transferId, badge, status);
     }
     if (!['running', 'seeding'].includes(status)) row.querySelector('.speed-cell')?.replaceChildren();
+    // The last numbers are from just before the end, and no newer ones come.
+    const last = transferStats.get(String(transferId));
+    if (changed && status === 'completed' && last) updateDashboardStats(transferId, { ...last, state: 'completed' });
     renderTransferLead(row);
     if (changed) renderTransferActions(row);  // Else a menu that is open would close
     updateStatsBar();
@@ -1275,6 +1278,8 @@ function updateDashboardStats(transferId, stats) {
     const row = Array.from(document.querySelectorAll('#dashboard-transfers tbody tr'))
         .find(row => row.dataset.transferId === String(transferId));
     if (!row || !stats) return;
+    if (row.dataset.status === 'completed' && stats.state !== 'seeding')
+        stats = { ...stats, progress: 1, downloaded_bytes: stats.total_bytes, download_rate: 0, upload_rate: 0 };
     transferStats.set(String(transferId), stats);
     if (stats.state === 'seeding' && row.dataset.status === 'completed') updateTransferRow(transferId, 'seeding');
     const status = row.dataset.status;

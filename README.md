@@ -91,7 +91,7 @@ The details, such as folder permissions and moving earlier downloads, are in
 2. Find the result under **Files**.
 3. Add RSS feeds and users under **Administration**. No feeds are set up at first.
 4. Forward ports 6881 (BitTorrent, TCP and UDP) and 4662 (eD2k, TCP) on your
-   router for better speeds.
+   router for better speeds, and test them under **Administration → System check**.
 
 ## Architecture
 

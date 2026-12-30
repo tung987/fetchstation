@@ -78,6 +78,8 @@ public:
 
     std::uint64_t uploaded_bytes() const { return uploader_.uploaded(); }
     std::uint16_t listen_port() const { return listen_port_; }
+    // Opens the port now rather than with the first download. 0 if that fails.
+    std::uint16_t open_port() { start_listening(); return listen_port_; }
 
     ~Ed2kEngine() override
     {

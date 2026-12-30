@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.11.0
+
+### Added
+
+- Administration, System check: a button tests whether the BitTorrent and eD2k ports can be reached
+  from the internet, and says what to do if not. A service outside connects to them, so it only runs on demand.
+
+### Fixed
+
+- A download that finishes while the Transfers page is open shows 100%. Its bar stopped at the last
+  number from before the end, such as 99.5%, until the page was loaded again.
+
 ## 2.10.0
 
 ### Added

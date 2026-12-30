@@ -577,6 +577,22 @@ def run_tests():
         first_tid = first_row.get_attribute("data-transfer-id")
         detail_link = first_row.locator(".transfer-name a")
 
+        # The last numbers come from just before the end, also if they arrive late
+        ended = page.evaluate("""id => {
+            const row = document.querySelector(`#dashboard-transfers tr[data-transfer-id="${id}"]`);
+            const stats = {progress: 0.995, state: 'downloading', total_bytes: 1000, downloaded_bytes: 995, download_rate: 5};
+            const shown = () => row.querySelector('.progress-text').textContent;
+            updateTransferRow(id, 'running'); updateDashboardStats(id, stats);
+            const before = shown();
+            updateTransferRow(id, 'completed');
+            const after = shown();
+            updateDashboardStats(id, stats);
+            return [before, after, shown()];
+        }""", first_tid)
+        log("A finished transfer shows 100%", ended == ["99.5%", "100.0%", "100.0%"], str(ended))
+        page.reload()
+        page.wait_for_load_state("networkidle")
+
         detail_link.click()
         page.wait_for_load_state("networkidle")
 
@@ -723,6 +739,19 @@ def run_tests():
         page.locator("#admin-settings-status.success").wait_for()
         r = api_call(page, "GET", "/api/admin/settings/control")
         log("0 turns that ratio off", r["body"].get("seed_ratio_limit") == 0)
+
+        # The answer of the internet is made up here, so that it is always the same.
+        page.route("**/api/admin/check/ports", lambda route: route.fulfill(json={"ports": [
+            {"name": "BitTorrent", "port": 6881, "state": "open", "address": "203.0.113.7"},
+            {"name": "eD2k", "port": 4662, "state": "closed", "address": "203.0.113.7"}]}))
+        page.goto(f"{BASE}/admin#check")
+        log("Ports are not tested unasked", page.locator("#port-list li").count() == 0)
+        page.click("#ports-run")
+        page.locator("#port-list li").nth(1).wait_for()
+        ports = page.locator("#port-list li").all_inner_texts()
+        log("Port test names open and closed ports", "Open" in ports[0] and "Closed" in ports[1] and "forward TCP port 4662" in ports[1], str(ports))
+        screenshot(page, "admin-ports")
+        page.unroute("**/api/admin/check/ports")
 
         # ================================================================
         # SECTION 10: STATIC ASSETS

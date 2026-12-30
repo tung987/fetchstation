@@ -399,7 +399,9 @@ servers, Usenet and torrent search are not affected by this setting.
 - **The local network** is closed to web, FTP and SSH downloads of users who are not
   administrators: they could otherwise read the pages of your router or of services on the
   server. Such a download fails with a message. An administrator can still add it.
-- **BitTorrent** listens on port 6881 (TCP and UDP).
+- **BitTorrent** listens on port 6881 (TCP and UDP). To see whether your router forwards it,
+  use **Administration → System check → Test ports**. It asks ifconfig.co, or else
+  portcheck.transmissionbt.com, to connect over IPv4. UDP cannot be tested that way.
 - **YouTube** limits many videos, mostly longer ones, to verified browser
   sessions. Those fail with a message saying so. Short videos usually work.
 - **SFTP and SCP** links carry the sign-in: `sftp://user:password@host/path`, with

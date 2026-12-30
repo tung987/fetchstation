@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 # The only place that sets the version; the pages and the user agent use it.
-project(FetchStation VERSION 2.10.0 LANGUAGES CXX)
+project(FetchStation VERSION 2.11.0 LANGUAGES CXX)
 add_compile_definitions(FS_VERSION="${PROJECT_VERSION}")
 
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -155,7 +155,7 @@ if(BUILD_TESTING)
         unofficial::sqlite3::sqlite3
     )
 
-    add_executable(tf_notifier_tests tests/notifier_test.cpp)
+    add_executable(tf_notifier_tests tests/notifier_test.cpp tests/port_check_test.cpp)
     target_compile_features(tf_notifier_tests PRIVATE cxx_std_20)
     target_include_directories(tf_notifier_tests PRIVATE src)
     target_link_libraries(tf_notifier_tests PRIVATE GTest::gtest_main Drogon::Drogon unofficial::sqlite3::sqlite3 CURL::libcurl)

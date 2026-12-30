@@ -137,6 +137,7 @@ curl -k -b cookies.txt -H "X-FS-CSRF: $token" -H 'Content-Type: application/json
 | GET | `/api/admin/logs` | None | JSON | Admin | `admin_diagnostics_controller::list_logs` |
 | GET | `/api/admin/logs/{1}` | `{1} (path)` | JSON | Admin | `admin_diagnostics_controller::read_log` |
 | GET | `/api/admin/check` | None | JSON | Admin | `admin_diagnostics_controller::system_check` |
+| POST | `/api/admin/check/ports` | None | JSON | Admin | `admin_diagnostics_controller::check_ports` |
 | GET | `/api/admin/processes` | None | JSON | Admin | `admin_diagnostics_controller::list_processes` |
 | POST | `/api/admin/processes/{1}/kill` | `{1} (path)` | JSON | Admin | `admin_diagnostics_controller::kill_process` |
 | GET | `/admin` | None | HTML | Admin | `admin_html_controller::admin_page` |

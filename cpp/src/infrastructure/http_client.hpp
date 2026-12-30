@@ -36,6 +36,7 @@ struct HttpRequest
     std::string post_body;
     std::string network_interface;  // Name or IP address to use for this request only
     std::string socks_proxy, socks_user, socks_password;  // host:port of a SOCKS5 proxy, which also resolves names
+    bool ipv4_only{false};
     bool public_only{false};  // Refuse addresses on this server and its own network
 };
 
@@ -270,6 +271,7 @@ private:
             curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1L);
             curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 60L);
             curl_easy_setopt(easy, CURLOPT_USERAGENT, request.user_agent.c_str());
+            if (request.ipv4_only) curl_easy_setopt(easy, CURLOPT_IPRESOLVE, static_cast<long>(CURL_IPRESOLVE_V4));
             for (const auto& header : request.headers) headers = curl_slist_append(headers, header.c_str());
             if (!request.cookies.empty()) curl_easy_setopt(easy, CURLOPT_COOKIEFILE, "");
             for (const auto& cookie : request.cookies) curl_easy_setopt(easy, CURLOPT_COOKIELIST, cookie.c_str());

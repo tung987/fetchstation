@@ -5,10 +5,14 @@
 #include "shared_controller_base.hpp"
 #include "../directory_check.hpp"
 #include "../linux_process_collector.hpp"
+#include "../port_check.hpp"
 #include "../../application/admin_settings.hpp"
 #include <signal.h>
 #include <cerrno>
+#include <functional>
+#include <future>
 #include <limits>
+#include <thread>
 #include "../../domain/user.hpp"
 #include <curl/curlver.h>
 #include <libtorrent/version.hpp>
@@ -18,6 +22,9 @@
 #include <deque>
 #include <sstream>
 #include <algorithm>
+#include <atomic>
+#include <map>
+#include <mutex>
 #include <version>
 
 namespace tf::infrastructure::web
@@ -33,6 +40,7 @@ public:
     ADD_METHOD_TO(AdminDiagnosticsController::list_logs, "/api/admin/logs", drogon::Get);
     ADD_METHOD_TO(AdminDiagnosticsController::read_log, "/api/admin/logs/{1}", drogon::Get);
     ADD_METHOD_TO(AdminDiagnosticsController::system_check, "/api/admin/check", drogon::Get);
+    ADD_METHOD_TO(AdminDiagnosticsController::check_ports, "/api/admin/check/ports", drogon::Post);
     ADD_METHOD_TO(AdminDiagnosticsController::list_processes, "/api/admin/processes", drogon::Get);
     ADD_METHOD_TO(AdminDiagnosticsController::kill_process, "/api/admin/processes/{1}/kill", drogon::Post);
     METHOD_LIST_END
@@ -47,6 +55,19 @@ public:
           download_directory_(std::move(download_directory)),
           temporary_directory_(std::move(temporary_directory)),
           settings_(settings), collector_(std::move(proc_root)) {}
+
+    ~AdminDiagnosticsController()
+    {
+        stop_ = true;
+        if (port_worker_.joinable()) port_worker_.join();
+    }
+
+    // Tells which ports others use to connect to this server.
+    void configure_ports(std::function<std::vector<tf::infrastructure::IncomingPort>()> ports, tf::infrastructure::PortCheck check = tf::infrastructure::PortCheck{})
+    {
+        ports_ = std::move(ports);
+        port_check_ = std::move(check);
+    }
 
     // Changed files are noticed anyway; this drops everything that was read.
     static void invalidate_template_cache() { WebFiles::flush(); }
@@ -235,7 +256,52 @@ public:
         callback(SharedControllerBase::create_json_response(result));
     }
 
+    // Asks a service on the internet, which takes seconds and tells it the
+    // address of this server. So it only runs when somebody wants it.
+    void check_ports(const drogon::HttpRequestPtr& request,
+                     std::function<void(const drogon::HttpResponsePtr&)>&& callback)
+    {
+        if (!authorized(request)) return forbidden(callback);
+        if (checking_ports_.exchange(true))
+        {
+            Json::Value error;
+            error["error"] = "A test is already running";
+            callback(SharedControllerBase::create_json_response(error, drogon::k409Conflict));
+            return;
+        }
+        std::lock_guard lock(port_mutex_);
+        if (port_worker_.joinable()) port_worker_.join();
+        port_worker_ = std::thread([this, callback = std::move(callback)] {
+            Json::Value body;
+            body["ports"] = Json::arrayValue;
+            const auto ports = ports_ ? ports_() : std::vector<tf::infrastructure::IncomingPort>{};
+            std::vector<std::future<tf::infrastructure::PortCheck::Result>> results;
+            for (const auto& port : ports)
+                results.push_back(std::async(std::launch::async, [this, &port] { return port_check_.check(port, stop_); }));
+            for (std::size_t i = 0; i < ports.size(); ++i)
+            {
+                using State = tf::infrastructure::PortCheck::State;
+                static const std::map<State, std::string> states{{State::Open, "open"}, {State::Closed, "closed"},
+                    {State::NotListening, "not_listening"}, {State::Proxy, "proxy"}, {State::Unknown, "unknown"}};
+                const auto result = results[i].get();
+                Json::Value entry;
+                entry["name"] = ports[i].name;
+                entry["port"] = ports[i].port;
+                entry["state"] = states.at(result.state);
+                entry["address"] = result.address;
+                body["ports"].append(entry);
+            }
+            checking_ports_ = false;
+            callback(SharedControllerBase::create_json_response(body));
+        });
+    }
+
 private:
+    std::function<std::vector<tf::infrastructure::IncomingPort>()> ports_;
+    tf::infrastructure::PortCheck port_check_;
+    std::atomic<bool> stop_{false}, checking_ports_{false};
+    std::mutex port_mutex_;
+    std::thread port_worker_;
     std::filesystem::path log_directory_;
     std::filesystem::path download_directory_;
     std::filesystem::path temporary_directory_;

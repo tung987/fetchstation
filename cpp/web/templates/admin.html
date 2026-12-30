@@ -110,6 +110,8 @@
     <button type="button" class="btn" id="check-run">Check again</button>
   </header>
   <ul class="admin-list" id="admin-system-check"></ul>
+  <div class="setting-row"><div class="setting-text"><span class="setting-label">Ports from the internet</span><p id="ports-note">See whether your router lets others connect to this server, which makes torrents and eD2k faster. The test asks ifconfig.co or transmissionbt.com to connect, so they see your public address.</p></div><div class="setting-control"><button type="button" class="btn" id="ports-run">Test ports</button></div></div>
+  <ul class="admin-list" id="port-list" aria-live="polite"></ul>
 </section>
 
 <section class="settings-panel" id="panel-logs" hidden>
@@ -367,6 +369,32 @@ async function loadCheck() {
   $('check-run').disabled = false;
 }
 $('check-run').addEventListener('click', loadCheck);
+
+const portStates = {
+  open: ['Open', 'success', port => `Others can connect to you${port.address ? ' at ' + port.address : ''}.`],
+  closed: ['Closed', 'danger', port => `Nobody can connect${port.address ? ' to ' + port.address : ''}. On your router, forward TCP port ${port.port} to this server, and allow it in the server's firewall. If you did, your provider may share one address among customers. Ask it for a public IPv4 address.`],
+  not_listening: ['Problem', 'danger', () => 'FetchStation does not have this port open. Another program may use it. Restart FetchStation and test again.'],
+  proxy: ['Not used', 'neutral', () => 'Torrents go through a proxy, so nobody can connect to you. That is normal, and no port is needed.'],
+  unknown: ['Unknown', 'warning', () => 'The test services did not answer. Try again in a minute.']
+};
+$('ports-run').addEventListener('click', async () => {
+  const button = $('ports-run');
+  button.disabled = true;
+  button.textContent = 'Testing…';
+  try {
+    const {ports} = await call('/api/admin/check/ports', 'POST');
+    $('port-list').replaceChildren(...ports.map(port => {
+      const [label, tone, text] = portStates[port.state], line = make('li'), item = make('div', 'admin-item');
+      item.append(make('strong', '', `${port.name}, TCP port ${port.port}`), make('p', '', text(port)));
+      if (port.name === 'BitTorrent' && ['open', 'closed'].includes(port.state)) item.append(make('p', '', 'Forward UDP on the same port too. It cannot be tested this way.'));
+      line.append(item, make('span', 'badge badge-' + tone, label));
+      return line;
+    }));
+    if (!ports.length) $('port-list').replaceChildren(make('li', '', 'No protocol that needs a port is turned on.'));
+  } catch (error) { showToast('The ports could not be tested: ' + error.message, 'error'); }
+  button.disabled = false;
+  button.textContent = 'Test ports';
+});
 
 // ---- Logs
 async function loadLogs() {

@@ -225,7 +225,11 @@ struct TestFixture
         drogon::app().registerController(admin_ctrl);
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::BackupController>(*backup_service));
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::MaintenanceController>(*maintenance, upload_directory));
-        drogon::app().registerController(std::make_shared<tf::infrastructure::web::AdminDiagnosticsController>());
+        const auto diagnostics = std::make_shared<tf::infrastructure::web::AdminDiagnosticsController>();
+        diagnostics->configure_ports([] {  // Neither needs a service on the internet
+            return std::vector<tf::infrastructure::IncomingPort>{{"BitTorrent", 6881, true, "", true}, {"eD2k", 4662, false, "", false}};
+        });
+        drogon::app().registerController(diagnostics);
 
         drogon::app().registerController(std::make_shared<tf::infrastructure::web::AdminSettingsController>(*admin_settings));
         drogon::app().registerController(static_asset_ctrl);
@@ -2075,6 +2079,25 @@ struct OrdinaryUser
         csrf = json["csrf_token"].asString();
     }
 };
+
+TEST_F(WebIntegrationTest, AdministratorsTestThePorts)
+{
+    const OrdinaryUser user(*fixture_, "porter");
+    EXPECT_EQ(http_post("/api/admin/check/ports", "{}", user.session, user.csrf).status_code, 403);
+    EXPECT_EQ(http_get("/api/admin/check/ports", fixture_->session_cookie).status_code, 405) << "only on demand";
+    for (int i = 0; i < 2; ++i)  // Also a second time
+    {
+        const auto response = http_post("/api/admin/check/ports", "{}", fixture_->session_cookie, fixture_->csrf_token);
+        ASSERT_EQ(response.status_code, 200) << response.body;
+        Json::Value root;
+        std::istringstream stream(response.body);
+        ASSERT_TRUE(Json::parseFromStream(Json::CharReaderBuilder(), stream, &root, nullptr));
+        ASSERT_EQ(root["ports"].size(), 2u);
+        EXPECT_EQ(root["ports"][0]["state"], "proxy");
+        EXPECT_EQ(root["ports"][1]["state"], "not_listening");
+        EXPECT_EQ(root["ports"][1]["port"], 4662);
+    }
+}
 
 TEST_F(WebIntegrationTest, UsersReachOnlyFilesOfTheirOwnTransfers)
 {

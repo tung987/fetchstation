@@ -595,8 +595,20 @@ int main(int argc, char* argv[])
         maintenance, config.upload_dir));
     tf::infrastructure::persistence::SqliteBackup backup_service(database, config.backup_dir);
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::BackupController>(backup_service));
-    drogon::app().registerController(std::make_shared<tf::infrastructure::web::AdminDiagnosticsController>(
-        config.log_directory, config.download_root, server_settings["temp_dir"].asString(), &admin_settings));
+    const auto diagnostics_ctrl = std::make_shared<tf::infrastructure::web::AdminDiagnosticsController>(
+        config.log_directory, config.download_root, server_settings["temp_dir"].asString(), &admin_settings);
+    diagnostics_ctrl->configure_ports([&] {
+        std::vector<tf::infrastructure::IncomingPort> ports;
+        const auto network = torrent_network();
+        if (bt_engine) ports.push_back({"BitTorrent", 6881, bt_engine->listen_port() == 6881, network.network_interface, !network.proxy_host.empty()});
+        if (ed2k_engine)
+        {
+            const auto port = static_cast<std::uint16_t>(config.ed2k_port);
+            ports.push_back({"eD2k", port, ed2k_engine->open_port() == port, "", false});
+        }
+        return ports;
+    });
+    drogon::app().registerController(diagnostics_ctrl);
     drogon::app().registerController(std::make_shared<tf::infrastructure::web::ServerMonitorController>(
         transfer_repo, user_repo, scheduler, config.download_root,
         admin_settings.get("server")["monitor_update_interval"].asInt()));

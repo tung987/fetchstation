@@ -1,9 +1,9 @@
 # Project status
 
-Current version: 2.10.0, see the [changelog](../CHANGELOG.md). `project(... VERSION ...)`
+Current version: 2.11.0, see the [changelog](../CHANGELOG.md). `project(... VERSION ...)`
 in `cpp/CMakeLists.txt` sets it for the whole program.
 
-Last assessed on 2026-12-30. All 370 C++ tests and the 210 checks of
+Last assessed on 2026-12-30. All 374 C++ tests and the 213 checks of
 `browser_e2e.py` pass, except five that this computer skips. `browser_engine_test.py` was last run for 2.0.0.
 The engines were also checked live: HTTP redirects, resume and crash recovery,
 BitTorrent between two servers, a short YouTube video, and eD2k against aMule 2.3.3:
@@ -59,9 +59,9 @@ ctest --preset default
 
 | Tests | Count | What they do |
 |---|---|---|
-| Web integration (`WebIntegrationTest`) | 84 | HTTP requests against a running server |
-| Other C++ tests | 286 | Engines against local servers and peers, scheduler, storage, migration, templates |
-| `tests/browser_e2e.py` | 210 | Every page in a browser; the count grows with the number of transfers |
+| Web integration (`WebIntegrationTest`) | 85 | HTTP requests against a running server |
+| Other C++ tests | 289 | Engines against local servers and peers, scheduler, storage, migration, templates |
+| `tests/browser_e2e.py` | 213 | Every page in a browser; the count grows with the number of transfers |
 | `tests/browser_engine_test.py` | 57 | Real transfers through the browser; needs eD2k turned on |
 
 - The browser tests need Playwright and a running server with a fresh database.
