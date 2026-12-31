@@ -62,12 +62,15 @@ public:
 
     static bool is_public_path(std::string_view path)
     {
-        static constexpr std::array<std::string_view, 6> paths = {
+        static constexpr std::array<std::string_view, 9> paths = {
             "/health",
             "/login",
             "/api/auth/login",
             "/css/style.css",
             "/js/sse-client.js",
+            "/img/logo.svg",
+            "/img/icon.svg",
+            "/img/icon.png",
             "/ws"  // Validates the session itself to close with code 4001
         };
         return std::find(paths.begin(), paths.end(), path) != paths.end();

@@ -44,6 +44,8 @@ How the web interface is built. To change a page, see
 - `cpp/web/templates/`: one file per page, with styles and scripts that only that
   page needs. `file_icons.html` holds the file icons for Files, History and RSS.
 - `cpp/web/static/css/style.css`: everything shared.
+- `cpp/web/static/img/`: the logo, a sheepdog whose white blaze is a download arrow. `icon.svg` is
+  a simpler drawing for the browser tab, `icon.png` one for the home screen of phones.
 - `cpp/web/static/js/sse-client.js`: live updates, transfer actions, the detail
   tabs, and helpers such as `showToast`, `formatBytes` and `getCsrfToken`.
 

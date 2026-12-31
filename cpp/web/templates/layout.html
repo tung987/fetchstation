@@ -6,13 +6,15 @@
   {{#csrf_token}}<meta name="csrf-token" content="{{csrf_token}}">{{/csrf_token}}
   <title>{{title}}</title>
   <link rel="stylesheet" href="/css/style.css">
+  <link rel="icon" type="image/svg+xml" href="/img/icon.svg">
+  <link rel="apple-touch-icon" href="/img/icon.png">
   <meta name="tf-ws-path" content="/ws">
 </head>
 <body>
 {{> theme}}
 <div class="app-shell">
   <nav class="nav-bar" aria-label="Main navigation">
-    <a href="/" class="logo">{{site_name}} <span class="version-badge">v{{version}}</span></a>
+    <a href="/" class="logo"><img src="/img/logo.svg" alt="" width="28" height="28">{{site_name}} <span class="version-badge">v{{version}}</span></a>
     <input type="checkbox" id="nav-mobile-toggle" class="nav-mobile-toggle" aria-label="Show navigation">
     <label for="nav-mobile-toggle" class="nav-hamburger" aria-label="Toggle navigation">☰</label>
     <div class="nav-links">

@@ -133,6 +133,7 @@ code, kbd, pre { font-family: var(--tf-font-mono); font-size: 0.85em; }
 /* Navigation dropdown */
 .nav-dropdown { position: relative; }
 .nav-dropdown-trigger {
+    white-space: nowrap;
     border: 0;
     border-radius: var(--tf-radius-md);
     background: transparent;
@@ -598,16 +599,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
 .login-page .container { min-height: 100vh; display: grid; place-items: center; }
 .login-container { width: min(100%, 420px); margin: auto; text-align: center; box-shadow: var(--tf-shadow-lg); padding: var(--tf-space-7, 32px) var(--tf-space-6); }
 .login-container .form-group { text-align: left; }
-.login-logo {
-    margin: 0 auto var(--tf-space-3);
-    display: grid;
-    place-items: center;
-    width: 3.5rem; height: 3.5rem;
-    border-radius: var(--tf-radius-lg);
-    color: var(--tf-text-inverse);
-    background: var(--tf-accent);
-    font-size: 1.75rem;
-}
+.login-logo { display: block; margin: 0 auto var(--tf-space-3); }
 .login-container .subtitle { color: var(--tf-text-muted); margin: 0 0 var(--tf-space-5); }
 .login-button { width: 100%; }
 #login-error { margin-top: var(--tf-space-4); text-align: left; }
@@ -643,6 +635,14 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-a
 /* --- Responsive ---------------------------------------------------------------------------------------- */
 @media (max-width: 1280px) {
     .container { max-width: 1100px; }
+}
+/* The title and all links in one line, until the menu button takes over */
+@media (min-width: 1101px) and (max-width: 1340px) {
+    #toggle-auto-refresh { font-size: 0; gap: 0; }  /* Its switch says enough */
+}
+@media (min-width: 1101px) and (max-width: 1220px) {
+    .nav-bar .version-badge { display: none; }  /* Also in the footer */
+    .nav-links a, .nav-dropdown-trigger { padding-inline: 0.4rem; }
 }
 @media (max-width: 1100px) {
     .nav-bar { flex-wrap: wrap; }
@@ -1089,7 +1089,6 @@ body.theme-dark {
 body.theme-dark .btn-primary, body.theme-dark .btn-primary:hover { color: #10131a; }
 body.theme-dark .btn-success, body.theme-dark .btn-success:hover { color: #0c1a14; }
 body.theme-dark .btn-danger, body.theme-dark .btn-danger:hover { color: #1c0f0f; }
-body.theme-dark .login-logo { color: #10131a; }
 
 /* --- Auto: follow the device preference -------------------------------------------- */
 body.theme-auto { color-scheme: light dark; }
@@ -1139,5 +1138,4 @@ body.theme-auto { color-scheme: light dark; }
     body.theme-auto .btn-primary, body.theme-auto .btn-primary:hover { color: #10131a; }
     body.theme-auto .btn-success, body.theme-auto .btn-success:hover { color: #0c1a14; }
     body.theme-auto .btn-danger, body.theme-auto .btn-danger:hover { color: #1c0f0f; }
-    body.theme-auto .login-logo { color: #10131a; }
 }

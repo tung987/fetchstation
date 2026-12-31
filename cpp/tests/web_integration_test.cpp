@@ -490,11 +490,21 @@ TEST_F(WebIntegrationTest, ClearsOnlyTheUsersFailedTransfers)
     EXPECT_EQ(http_get("/history", fixture_->session_cookie).body.find("id=\"clear-failed\""), std::string::npos);
 }
 
+TEST_F(WebIntegrationTest, ShowsTheLogoBeforeSignIn)
+{
+    EXPECT_NE(http_get("/login").body.find("/img/logo.svg"), std::string::npos);
+    EXPECT_EQ(http_get("/img/logo.svg").status_code, 200);
+    EXPECT_TRUE(http_get("/img/icon.svg").body.starts_with("<svg"));
+    EXPECT_TRUE(http_get("/img/icon.png").body.starts_with("\x89PNG"));
+    EXPECT_NE(http_get("/img/other.svg").status_code, 200);
+}
+
 // With a second, different type some browsers use the wrong one and ignore the style sheet.
 TEST_F(WebIntegrationTest, SendsOneContentTypeThatFits)
 {
     for (const auto& [path, type] : std::map<std::string, std::string>{
              {"/css/style.css", "text/css; charset=utf-8"}, {"/js/sse-client.js", "application/javascript; charset=utf-8"},
+             {"/img/logo.svg", "image/svg+xml"}, {"/img/icon.svg", "image/svg+xml"}, {"/img/icon.png", "image/png"},
              {"/login", "text/html; charset=utf-8"}, {"/", "text/html; charset=utf-8"}, {"/transfers.rss", "application/rss+xml; charset=utf-8"}})
     {
         std::vector<std::string> types;

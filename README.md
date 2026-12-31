@@ -1,3 +1,5 @@
+<img src="cpp/web/static/img/logo.svg" alt="" width="96" height="96">
+
 # FetchStation
 
 **Manage downloads on your own server from any browser: BitTorrent, HTTP, FTP, SFTP, YouTube, eD2k and Usenet.**

@@ -261,6 +261,9 @@ or a name from `/api/transfers/{id}/files`. `/dir` lists only their own files.
 | GET | `/api/admin/monitor` | None | JSON | Admin | `server_monitor_controller::monitor_stats` |
 | GET | `/css/style.css` | None | Static asset | Public | `static_asset_controller::serve_css_asset` |
 | GET | `/js/sse-client.js` | None | Static asset | Public | `static_asset_controller::serve_sse_client_asset` |
+| GET | `/img/logo.svg` | None | Static asset | Public | `static_asset_controller::serve_logo` |
+| GET | `/img/icon.svg` | None | Static asset | Public | `static_asset_controller::serve_icon` |
+| GET | `/img/icon.png` | None | Static asset | Public | `static_asset_controller::serve_phone_icon` |
 
 ## Live events
 

@@ -1191,7 +1191,7 @@ function configureDashboardRefresh() {
         button.setAttribute('aria-pressed', String(enabled));
         button.setAttribute('role', 'switch');
         button.setAttribute('aria-checked', String(enabled));
-        button.title = 'Last refresh: ' + (window.lastDashboardRefresh || 'not yet');
+        button.title = 'Auto-refresh. Last refresh: ' + (window.lastDashboardRefresh || 'not yet');
     }
     clearInterval(dashboardRefreshTimer);
     dashboardRefreshTimer = null;
@@ -1314,7 +1314,7 @@ async function refreshDashboardStats(transferId) {
         updateDashboardStats(transferId, await response.json());
         window.lastDashboardRefresh = new Date().toLocaleTimeString();
         const toggle = document.getElementById('toggle-auto-refresh');
-        if (toggle) toggle.title = 'Last refresh: ' + window.lastDashboardRefresh;
+        if (toggle) toggle.title = 'Auto-refresh. Last refresh: ' + window.lastDashboardRefresh;
     } catch (error) { console.error('Stats refresh failed:', error); }
 }
 

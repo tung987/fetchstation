@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.14.0
+
+### Added
+
+- A logo: a sheepdog that fetches, with a download arrow as the white stripe on its face. It is in the
+  title, on the sign-in page, in the browser tab and on the home screen of phones.
+
+### Fixed
+
+- The links at the top fit in one line in every window. In narrow ones the last of them were cut off.
+
 ## 2.13.0
 
 ### Changed

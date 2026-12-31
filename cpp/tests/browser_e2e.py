@@ -807,6 +807,23 @@ def run_tests():
         log("JS has getCsrfToken function", "getCsrfToken" in js_content)
         log("JS has updateTransferRow function", "updateTransferRow" in js_content)
 
+        drawn = "image => image.complete && image.naturalWidth > 0"
+        page.goto(f"{BASE}/")
+        log("Title has the logo", page.locator(".nav-bar .logo img").evaluate(drawn))
+        too_wide = []
+        for width in (1101, 1220, 1221, 1340, 1341):
+            page.set_viewport_size({"width": width, "height": 900})
+            page.wait_for_timeout(100)
+            if page.evaluate("document.documentElement.scrollWidth > innerWidth") or page.locator(".nav-bar").bounding_box()["height"] > 65:
+                too_wide.append(width)
+        page.set_viewport_size({"width": 1280, "height": 900})
+        log("Title and links fit in one line", not too_wide, str(too_wide))
+        visitor = browser.new_context(ignore_https_errors=True)
+        front = visitor.new_page()
+        front.goto(f"{BASE}/login")
+        log("Sign-in page has the logo", front.locator("img.login-logo").evaluate(drawn))
+        visitor.close()
+
         # ================================================================
         # SECTION 11: AUTHENTICATION GUARDS
         # ================================================================
