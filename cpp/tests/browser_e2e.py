@@ -602,22 +602,52 @@ def run_tests():
         back_link = page.locator("a.back-link")
         log("Back link exists", back_link.count() > 0)
 
-        detail_table = page.locator(".detail-table")
-        log("Detail table exists", detail_table.count() > 0)
+        facts = page.locator(".detail-facts dt").all_inner_texts()
+        for label in ("Saved in", "Type", "Added", "ID"):
+            log(f"Detail page tells: {label}", label in facts, str(facts))
+        log("Detail page says how it goes", page.locator(".detail-head .lead").inner_text() != "")
 
-        if detail_table.count() > 0:
-            rows = detail_table.locator("tr")
-            log("Detail table has rows", rows.count() >= 4, f"{rows.count()} rows")
+        page.locator(".detail-head .more-button").click()
+        menu = page.locator(".detail-head .action-menu").inner_text()
+        log("Detail page has the actions of the list", page.locator(".detail-head .main-action").count() == 1
+            and "Delete…" in menu and "Details" not in menu, menu.replace("\n", ", "))
+        page.keyboard.press("Escape")
 
-            labels = detail_table.locator(".label")
-            label_texts = [labels.nth(i).inner_text() for i in range(labels.count())]
-            log("Has ID field", "ID" in label_texts)
-            log("Has Source field", "Source" in label_texts)
-            log("Has Destination field", "Destination" in label_texts)
-            log("Has Status field", "Status" in label_texts)
+        for tab in page.locator(".tab-link").all():
+            tab.click()
+            name = tab.get_attribute("data-tab")
+            log(f"Detail tab opens: {name}", page.locator(f"#{name}").is_visible() and page.url.endswith("#" + name)
+                and page.locator(".tab-section:visible").count() == 1)
+        page.evaluate("location.hash = 'charts'")
+        page.locator("#overview").wait_for(state="visible", timeout=3000)
+        log("Addresses of earlier tabs still work", page.locator("#overview").is_visible())
 
-        detail_actions = page.locator(".detail-card .btn")
-        log("Detail page has action buttons", detail_actions.count() > 0)
+        # Limits are shown in KB/s, and stored in bytes
+        page.locator('[data-tab="settings"]').click()
+        page.locator("#transfer-settings [type=submit]:enabled").wait_for(timeout=3000)
+        page.fill("#max-download-rate", "250.5")
+        page.click("#transfer-settings [type=submit]")
+        page.get_by_text("Settings saved").wait_for(timeout=3000)
+        saved = api_call(page, "GET", f"/api/transfers/{first_tid}/settings")["body"]
+        log("Transfer settings are saved", saved.get("max_download_rate") == 256512, str(saved))
+
+        # A chart and checksums, with an answer as from a large file
+        drawn = page.evaluate("""() => {
+            switchTab('overview');
+            trendSamples.length = 0;
+            for (let i = 0; i < 20; i++) trendSamples.push({timestamp: 1e9 + i, download_rate: i * 50000, upload_rate: 0});
+            drawTrends();
+            switchTab('files');
+            updateChecksumsPanel([{name: 'a.mkv', size: 200, state: 'working', read: 90}, {name: 'b.nfo', size: 0, state: 'missing'},
+                {name: 'c.txt', size: 3, state: 'done', md5: 'aa', sha1: 'bb', sha256: 'cc'}]);
+            return [document.querySelectorAll('#speed-trend polyline').length, document.getElementById('checksum-list').textContent,
+                document.getElementById('start-checksums').textContent];
+        }""")
+        log("Speed chart is drawn", drawn[0] >= 1, str(drawn[0]))
+        log("Checksums show progress, and files that are gone", "45%" in drawn[1] and "Not on the server" in drawn[1]
+            and "SHA256" in drawn[1] and drawn[2] == "Calculating…", str(drawn[1:]))
+        page.reload()
+        page.wait_for_load_state("networkidle")
 
         screenshot(page, "06-transfer-detail")
 
@@ -1179,13 +1209,8 @@ def run_tests():
         print("\n🔐 SECTION 22: File Checksums")
         page.goto(f"{BASE}/transfers/{first_tid}")
         page.wait_for_load_state("networkidle")
-        checksum_tab = page.locator('[data-tab="checksums"]')
-        if checksum_tab.count():
-            checksum_tab.click()
-            log("Checksums tab opens", True)
-            log("Checksum content area exists", page.locator("#checksums").count() == 1)
-        else:
-            print("  SKIP  Checksum tab not rendered")
+        page.locator('[data-tab="files"]').click()
+        log("Checksum content area exists", page.locator("#files #checksums").count() == 1)
         r = api_call(page, "GET", f"/api/transfers/{first_tid}/checksums")
         log("Checksum API is reachable", r["status"] != 404,
             f"status={r['status']}")

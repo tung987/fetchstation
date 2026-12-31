@@ -2,14 +2,14 @@
 
 #include <drogon/HttpController.h>
 #include "shared_controller_base.hpp"
+#include "dashboard_controller.hpp"
 #include "templates.hpp"
+#include "transfer_controller.hpp"
 
 #include "../../application/transfer_service.hpp"
 #include "../../application/user_repository.hpp"
 #include "../../domain/transfer.hpp"
-#include <ctime>
-#include <iomanip>
-#include <sstream>
+#include <filesystem>
 
 namespace tf::infrastructure::web
 {
@@ -23,8 +23,10 @@ public:
 
     TransferDetailController(tf::application::TransferService& transfer_service,
                              tf::application::UserRepository& user_repo,
-                             tf::application::TransferScheduler* scheduler = nullptr)
-        : transfer_service_(transfer_service), user_repo_(user_repo), scheduler_(scheduler)
+                             tf::application::TransferScheduler* scheduler = nullptr,
+                             std::filesystem::path download_root = {})
+        : transfer_service_(transfer_service), user_repo_(user_repo), scheduler_(scheduler),
+          download_root_(std::move(download_root))
     {
     }
 
@@ -53,19 +55,24 @@ public:
 
         const std::string csrf_token = extract_csrf_token(request);
 
-        const std::time_t created_time = std::chrono::system_clock::to_time_t(transfer->created_at);
-        std::ostringstream created_date;
-        created_date << std::put_time(std::gmtime(&created_time), "%Y-%m-%d %H:%M UTC");
+        const auto name = SharedControllerBase::transfer_name(*transfer, scheduler_);
 
-        Json::Value timeline;
-        timeline["id"] = transfer->id;
+        // Finished transfers have no statistics any more, but their size is stored.
+        Json::Value stats(Json::objectValue);
+        if (const auto live = scheduler_ ? scheduler_->get_stats(transfer->id) : std::nullopt)
+            stats = TransferController::stats_json(*live);
+        else if (transfer->status == tf::domain::TransferStatus::Completed)
+        {
+            stats["progress"] = 1.0;
+            stats["total_bytes"] = Json::Int64(transfer->total_bytes);
+            stats["downloaded_bytes"] = Json::Int64(transfer->total_bytes);
+            stats["state"] = "completed";
+        }
         const std::string html = TemplateEngine::transfer_detail_template(
-            transfer->id,
-            SharedControllerBase::transfer_name(*transfer, scheduler_),
-            transfer->destination,
+            transfer->id, name, transfer->source,
             scheduler_ && scheduler_->seeding(transfer->id) ? "Seeding" : SharedControllerBase::status_to_string(transfer->status),
-            username, csrf_token, created_date.str(), username, transfer->error_message,
-            TemplateEngine::render("transfer_timeline", timeline), transfer->source);
+            DashboardController::details_of(download_root_, *transfer, name), username, csrf_token, transfer->error_message,
+            DashboardController::folder_link(download_root_, *transfer), HtmlTemplates::script_json(stats));
         auto response = SharedControllerBase::create_response(html);
         callback(response);
     }
@@ -74,6 +81,7 @@ private:
     tf::application::TransferService& transfer_service_;
     tf::application::UserRepository& user_repo_;
     tf::application::TransferScheduler* scheduler_;
+    std::filesystem::path download_root_;
 };
 
 } // namespace tf::infrastructure::web

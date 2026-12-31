@@ -2,11 +2,19 @@
 #include "../infrastructure/persistence/sqlite_file_checksum_repository.hpp"
 #include <openssl/evp.h>
 #include <array>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace tf::application {
@@ -16,9 +24,58 @@ using tf::infrastructure::persistence::FileChecksum;
 class FileChecksumService {
 public:
     explicit FileChecksumService(tf::infrastructure::persistence::SqliteFileChecksumRepository& cache)
-        : cache_(cache) {}
+        : cache_(cache), worker_([this] { work(); }) {}
 
-    static FileChecksum hash_file(const fs::path& path, const std::string& name) {
+    ~FileChecksumService() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_all();
+        worker_.join();
+    }
+    FileChecksumService(const FileChecksumService&) = delete;
+    FileChecksumService& operator=(const FileChecksumService&) = delete;
+
+    // What is known about one file. Large files take minutes, so they are read
+    // in the background, one after the other.
+    struct State {
+        std::string state;  // done, working, waiting, missing, failed or none
+        FileChecksum checksum;  // Its name and size, and the sums once done
+        std::int64_t read{0};   // Bytes so far, while working
+    };
+
+    State state(const std::string& transfer_id, const fs::path& path, const std::string& name) {
+        State result{"none", {}, 0};
+        result.checksum.name = name;
+        std::error_code error;
+        if (!fs::is_regular_file(fs::symlink_status(path, error))) { result.state = "missing"; return result; }
+        result.checksum.size = static_cast<std::int64_t>(fs::file_size(path, error));
+        if (error) { result.state = "missing"; return result; }
+        const Key key{transfer_id, name};
+        std::lock_guard lock(mutex_);
+        if (current_ == key) { result.state = "working"; result.read = read_; }
+        else if (waiting(key)) result.state = "waiting";
+        else if (auto cached = cache_.get(transfer_id, name, result.checksum.size)) { result.state = "done"; result.checksum = *cached; }
+        else if (failed_.contains(key)) result.state = "failed";
+        return result;
+    }
+
+    // Calculate the sums of a file later, unless they are known.
+    void request(const std::string& transfer_id, const fs::path& path, const std::string& name) {
+        const auto known = state(transfer_id, path, name).state;
+        if (known != "none" && known != "failed") return;
+        std::lock_guard lock(mutex_);
+        const Key key{transfer_id, name};
+        if (current_ == key || waiting(key)) return;
+        failed_.erase(key);
+        queue_.push_back({key, path});
+        wake_.notify_one();
+    }
+
+    static FileChecksum hash_file(const fs::path& path, const std::string& name,
+                                  std::atomic<std::int64_t>* progress = nullptr,
+                                  const std::atomic<bool>* stop = nullptr) {
         if (!fs::is_regular_file(path) || fs::is_symlink(path))
             throw std::runtime_error("File unavailable");
         std::ifstream input(path, std::ios::binary);
@@ -35,11 +92,13 @@ public:
         std::vector<char> buffer(1024 * 1024);
         std::int64_t count = 0;
         while (input.read(buffer.data(), buffer.size()) || input.gcount()) {
+            if (stop && *stop) throw std::runtime_error("Stopped");
             const auto size = static_cast<std::size_t>(input.gcount());
             count += static_cast<std::int64_t>(size);
             for (auto& context : contexts)
                 if (EVP_DigestUpdate(context.get(), buffer.data(), size) != 1)
                     throw std::runtime_error("Digest update failed");
+            if (progress) *progress = count;
         }
         if (input.bad()) throw std::runtime_error("File read failed");
         std::array<std::string, 3> digests;
@@ -57,6 +116,7 @@ public:
         return {name, digests[0], digests[1], digests[2], count};
     }
 
+    // At once, however long it takes
     FileChecksum get(const std::string& transfer_id, const fs::path& path,
                      const std::string& name) {
         if (!fs::is_regular_file(path) || fs::is_symlink(path))
@@ -68,6 +128,43 @@ public:
         return checksum;
     }
 private:
+    using Key = std::pair<std::string, std::string>;  // Transfer, and name of the file
+    struct Job { Key key; fs::path path; };
+
+    bool waiting(const Key& key) const {
+        for (const auto& job : queue_) if (job.key == key) return true;
+        return false;
+    }
+
+    void work() {
+        std::unique_lock lock(mutex_);
+        while (true) {
+            wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
+            if (stopping_) return;
+            const auto job = std::move(queue_.front());
+            queue_.pop_front();
+            current_ = job.key;
+            read_ = 0;
+            lock.unlock();
+            bool done = false;
+            try {
+                cache_.put(job.key.first, hash_file(job.path, job.key.second, &read_, &stopping_));
+                done = true;
+            } catch (const std::exception&) {}
+            lock.lock();
+            current_.reset();
+            if (!done) failed_.insert(job.key);
+        }
+    }
+
     tf::infrastructure::persistence::SqliteFileChecksumRepository& cache_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::deque<Job> queue_;
+    std::optional<Key> current_;
+    std::set<Key> failed_;
+    std::atomic<std::int64_t> read_{0};
+    std::atomic<bool> stopping_{false};
+    std::thread worker_;  // Last, so that it starts when all others exist
 };
 } // namespace tf::application

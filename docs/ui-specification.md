@@ -21,7 +21,7 @@ How the web interface is built. To change a page, see
 | Login | `/login` | `login.html` | |
 | First password | `/first-password` | `first_password.html` | The only page for the initial account until it has a new password |
 | Transfers | `/` | `dashboard.html` | Add by link or file, live table, bulk actions, paging |
-| Transfer detail | `/transfers/{id}` | `transfer_detail.html` | Tabs; the address can name one, such as `#files` |
+| Transfer detail | `/transfers/{id}` | `transfer_detail.html` | Status, progress and actions at the top, as in the list; tabs Overview, Files (with checksums), Peers (torrents), Settings and Log. The address can name one, such as `#files` |
 | Files | `/dir` | `files.html` | Folders first; sort, filter, file actions; player for video (window) and music (bar) |
 | File tools | `/tools/*` | `file_tool.html`, `nfo.html` | Move, rename, extract, NFO |
 | RSS | `/rss` | `rss.html` | Items of all feeds, newest first; one feed with `#feed-{id}` |

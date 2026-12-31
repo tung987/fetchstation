@@ -1102,7 +1102,7 @@ TEST_F(WebIntegrationTest, TransferDetailPageRendersHtml)
     // Get the detail page
     auto detail_resp = http_get("/transfers/" + transfer_id, fixture_->session_cookie);
     EXPECT_EQ(detail_resp.status_code, 200);
-    EXPECT_NE(detail_resp.body.find("Transfer Detail"), std::string::npos);
+    EXPECT_NE(detail_resp.body.find("id=\"transfer-detail\""), std::string::npos);
     EXPECT_NE(detail_resp.body.find(transfer_id), std::string::npos);
 }
 
@@ -2600,14 +2600,25 @@ TEST_F(WebIntegrationTest, CompletedTransferChecksumsViaHttp)
     ASSERT_TRUE(Json::parseFromStream(reader, input, &created, nullptr));
     const auto id = created["id"].asString();
     fixture_->transfer_manager->update_status(id, tf::domain::TransferStatus::Completed);
-    auto checksums = http_get("/api/transfers/" + id + "/checksums", fixture_->session_cookie);
-    EXPECT_EQ(checksums.status_code, 200) << checksums.body;
-    Json::Value result;
-    std::istringstream checksum_input(checksums.body);
-    ASSERT_TRUE(Json::parseFromStream(reader, checksum_input, &result, nullptr));
-    ASSERT_TRUE(result["files"].isArray());
-    ASSERT_EQ(result["files"].size(), 1u);
-    EXPECT_EQ(result["files"][0]["md5"].asString(), "5d41402abc4b2a76b9719d911017c592");
+    const auto route = "/api/transfers/" + id + "/checksums";
+    const auto first_file = [&](const HttpResponse& answer) {
+        EXPECT_EQ(answer.status_code, 200) << answer.body;
+        Json::Value result;
+        std::istringstream body(answer.body);
+        EXPECT_TRUE(Json::parseFromStream(reader, body, &result, nullptr));
+        EXPECT_EQ(result["files"].size(), 1u);
+        return result["files"][0];
+    };
+    // Looking starts nothing, as large files take minutes.
+    EXPECT_EQ(first_file(http_get(route, fixture_->session_cookie))["state"].asString(), "none");
+    auto answer = first_file(http_post(route, "{}", fixture_->session_cookie, fixture_->csrf_token));
+    for (int i = 0; i < 100 && answer["state"].asString() != "done"; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        answer = first_file(http_get(route, fixture_->session_cookie));
+    }
+    EXPECT_EQ(answer["md5"].asString(), "5d41402abc4b2a76b9719d911017c592");
+    EXPECT_NE(http_post(route, "{}", fixture_->session_cookie, "").status_code, 200) << "without the page's token";
     std::filesystem::remove(file);
 }
 

@@ -160,30 +160,38 @@ public:
     // ── Transfer detail page ─────────────────────────────────────────────
     static std::string transfer_detail_template(
         const std::string& id,
-        const std::string& source,
-        const std::string& destination,
+        const std::string& name,
+        const std::string& link,  // Where it comes from: a link, or the path of an uploaded file
         const std::string& status,
+        const TransferDetails& details = {},
         const std::string& username = "",
         const std::string& csrf_token = "",
-        const std::string& created_at = "",
-        const std::string& owner = "",
         const std::string& error_message = "",
-        const std::string& page_end = "",
-        const std::string& link = "")  // What `source` is a readable name of
+        const std::string& folder = "/dir",  // Where the Files page shows it
+        const std::string& stats_data = "{}")
     {
         auto data = status_flags(status);
         data["id"] = id;
-        data["source"] = source;
-        data["destination"] = destination;
+        data["name"] = name;
+        data["title"] = details.title.empty() ? name : details.title;
+        data["has_full_name"] = !details.title.empty() && details.title != name;
+        data["has_tags"] = !details.tags.empty();
+        data["tags"] = Json::arrayValue;
+        for (const auto& tag : details.tags) data["tags"].append(tag);
+        data["kind"] = details.kind;
+        data["added"] = details.added;
+        data["added_text"] = details.added_text;
+        data["destination"] = details.folder.empty() ? "Download folder" : details.folder;
+        data["folder"] = folder;
         data["error_message"] = error_message;
-        data["created_at"] = created_at;
-        data["owner"] = owner;
-        const auto& origin = link.empty() ? source : link;
-        const bool torrent = tf::application::classify_source(origin) == tf::application::SourceType::BitTorrent;
+        data["stats_data"] = stats_data;
+        const bool torrent = tf::application::classify_source(link) == tf::application::SourceType::BitTorrent;
+        const bool remote = tf::application::is_remote_source(link);
         data["is_torrent"] = torrent;
-        data["has_metadata"] = torrent && !tf::application::is_remote_source(origin);
-        return page_template("FetchStation — Transfer " + id.substr(0, 8), render("transfer_detail", data),
-                             "transfers", username, csrf_token, page_end);
+        data["has_metadata"] = torrent && !remote;
+        if (remote) data["link"] = link;
+        return page_template("FetchStation — Transfer " + data["title"].asString(), render("transfer_detail", data),
+                             "transfers", username, csrf_token);
     }
 
     // ── Admin page ───────────────────────────────────────────────────────

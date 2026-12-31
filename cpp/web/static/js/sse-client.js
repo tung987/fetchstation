@@ -10,11 +10,10 @@ async function loadDisplayPreferences() {
         const localTheme = localStorage.getItem('tf-theme');
         if (!FS_THEMES.includes(localTheme)) applyTheme(theme);
         const table = document.getElementById('dashboard-transfers');
-        if (!table) return;
         const hidden = new Set(config.hidden_columns || []);
         document.querySelectorAll('.transfer-list-controls [data-column], #dashboard-transfers [data-column]')
             .forEach(part => { part.hidden = hidden.has(part.dataset.column); });
-        transferPager.start(table, config);
+        if (table) transferPager.start(table, config);
         document.querySelectorAll('[data-timestamp]').forEach(element => {
             const date = new Date(element.dataset.timestamp);
             if (Number.isNaN(date.getTime())) return;
@@ -314,8 +313,10 @@ function getCsrfToken() {
     return '';
 }
 
+const ACTION_DONE = { pause: 'Paused', resume: 'Started', cancel: 'Cancelled', 'force-stop': 'Stopped', dequeue: 'Taken out of the queue',
+    restart: 'Started again', wipe: 'Started again from nothing' };
 async function transferControl(transferId, action) {
-    const button = document.activeElement?.matches('.transfer-actions .btn, .control-actions .btn') ? document.activeElement : null;
+    const button = document.activeElement?.matches('.transfer-actions .btn') ? document.activeElement : null;
     if (button?.classList.contains('is-loading')) return;
     button?.classList.add('is-loading');
     if (button) button.disabled = true;
@@ -327,12 +328,12 @@ async function transferControl(transferId, action) {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const result = await response.json();
         if (result.status) updateTransferRow(transferId, result.status);
-        showToast('Transfer ' + action + ' completed.', 'success');
+        showToast(ACTION_DONE[action] || 'Done', 'success');
         if (['restart', 'wipe'].includes(action) && document.getElementById('transfer-detail'))
             location.reload();
     } catch (error) {
         console.error(`Transfer ${action} failed:`, error);
-        showToast(`Transfer ${action} failed: ${error.message}`, 'error');
+        showToast(`That did not work: ${error.message}`, 'error');
     } finally {
         button?.classList.remove('is-loading');
         if (button) button.disabled = false;
@@ -372,6 +373,7 @@ const ACTION_ICONS = {
     info: actionIcon('<circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v4.3M10 6.4v.1"/>'),
     stop: actionIcon('<rect x="4.5" y="4.5" width="11" height="11" rx="1.5"/>'),
     again: actionIcon('<path d="M16 10a6 6 0 1 1-1.8-4.3M16 3v3.5h-3.5"/>'),
+    save: actionIcon('<path d="M10 3v9.5M6 9l4 4 4-4M4 16.5h12"/>'),
     trash: actionIcon('<path d="M3.5 5.5h13M8 5.5v-2h4v2M5.2 5.5l.8 11h8l.8-11M8.4 8.8v4.6M11.6 8.8v4.6"/>')
 };
 
@@ -390,7 +392,9 @@ function transferActions(row) {
         failed: [control('Restart', 'again', 'restart'), control('Wipe and retry', 'again', 'wipe')]
     }[row.dataset.status] || [control('Restart', 'again', 'restart')];
     const [main, ...others] = own;
-    return { main, others: [{ label: 'Details', icon: 'info', href: `/transfers/${encodeURIComponent(id)}` }, ...others,
+    if (!row.matches('.detail-head')) others.unshift({ label: 'Details', icon: 'info', href: `/transfers/${encodeURIComponent(id)}` });
+    if (row.dataset.metadata) others.push({ label: 'Download .torrent file', icon: 'save', href: row.dataset.metadata });
+    return { main, others: [...others,
         { label: 'Delete…', icon: 'trash', danger: true, run: () => deleteTransfer(id) }] };
 }
 
@@ -483,7 +487,7 @@ function leadText(status, stats) {
         return ['Queued', slots ? `starts when another ends, ${slots} at once` : ''];
     }
     if (status !== 'running') return [status.charAt(0).toUpperCase() + status.slice(1), ''];
-    if (!stats) return ['Starting', ''];
+    if (!stats || stats.state === '') return ['Starting', ''];
     if (stats.state === 'checking files') return ['Checking', 'the files on disk'];
     if (['fetching metadata', 'fetching torrent file'].includes(stats.state)) return ['Starting', 'getting the file list'];
     if (Number(stats.progress) >= 1) return ['Finishing', ''];
@@ -508,7 +512,7 @@ function renderTransferLead(row) {
     const lead = row.querySelector('.lead');
     if (!lead) return;
     const stats = transferStats.get(row.dataset.transferId);
-    const [text, note] = leadText(row.dataset.status, stats && { ...stats, kind: row.querySelector('.meta-cell span')?.textContent });
+    const [text, note] = leadText(row.dataset.status, stats && { ...stats, kind: transferKind(row) });
     lead.textContent = text;
     row.querySelector('.lead-note').textContent = note;
 }
@@ -526,9 +530,17 @@ function updateTransferTotals() {
     document.getElementById('total-up').textContent = formatSpeed(up);
 }
 
+// In the list, or at the top of the page of one transfer
+function transferRow(id) {
+    return Array.from(document.querySelectorAll('.transfer-row')).find(row => row.dataset.transferId === String(id));
+}
+
+const transferKind = row => row.dataset.kind ?? row.querySelector('.meta-cell span')?.textContent;
+// Engines count seeds as peers too.
+const otherPeers = stats => Math.max(0, (Number(stats.num_peers) || 0) - (Number(stats.num_seeds) || 0));
+
 function updateTransferRow(transferId, newStatus) {
-    const row = Array.from(document.querySelectorAll('tr[data-transfer-id]'))
-        .find(element => element.dataset.transferId === String(transferId));
+    const row = transferRow(transferId);
     if (!row || !newStatus) return;
 
     const status = String(newStatus).toLowerCase();
@@ -538,7 +550,7 @@ function updateTransferRow(transferId, newStatus) {
     if (badge) {
         badge.textContent = status.charAt(0).toUpperCase() + status.slice(1);
         badge.className = `visually-hidden status-badge status-${status}`;
-        showWaitReason(transferId, badge, status);
+        if (!row.matches('.detail-head')) showWaitReason(transferId, badge, status);
     }
     if (!['running', 'seeding'].includes(status)) row.querySelector('.speed-cell')?.replaceChildren();
     // The last numbers are from just before the end, and no newer ones come.
@@ -546,6 +558,9 @@ function updateTransferRow(transferId, newStatus) {
     if (changed && status === 'completed' && last) updateDashboardStats(transferId, { ...last, state: 'completed' });
     renderTransferLead(row);
     if (changed) renderTransferActions(row);  // Else a menu that is open would close
+    if (changed && row.matches('.detail-head')) detailStatusChanged();
+    // The end is told before the start of seeding
+    if (changed && status === 'completed' && transferKind(row) === 'Torrent') setTimeout(() => refreshDashboardStats(transferId), 1500);
     updateStatsBar();
     applyTransferFilter();
     updateTransferTotals();
@@ -829,7 +844,6 @@ async function logout() {
     }
 }
 
-const loadedTransferTabs = new Set();
 function formatBytes(bytes) {
     if (bytes == null || !Number.isFinite(Number(bytes)) || Number(bytes) < 0) return 'Unknown';
     let value = Number(bytes), unit = 0;
@@ -838,144 +852,216 @@ function formatBytes(bytes) {
     return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
 }
 function formatSpeed(bytesPerSec) { return `${formatBytes(bytesPerSec)}/s`; }
-function formatETA(seconds) {
-    if (seconds == null || seconds < 0 || !Number.isFinite(Number(seconds))) return 'Unknown';
-    const total = Math.floor(seconds), hours = Math.floor(total / 3600), minutes = Math.floor((total % 3600) / 60);
-    return hours ? `${hours}h ${minutes}m` : `${minutes}m ${total % 60}s`;
+// --- The page of one transfer ------------------------------------------------
+let detailRefreshTimer = null;
+const detailPage = () => document.getElementById('transfer-detail');
+const detailRoute = part => `/api/transfers/${encodeURIComponent(detailPage().dataset.transferId)}${part ? '/' + part : ''}`;
+const detailHead = () => document.querySelector('.detail-head');
+const showsTab = name => document.getElementById(name)?.classList.contains('active');
+// Addresses from before 2.15.0
+const OLD_TABS = { details: 'overview', stats: 'overview', charts: 'overview', control: 'overview',
+    hosts: 'peers', scrape: 'peers', checksums: 'files' };
+
+async function detailRequest(part, options) {
+    const response = await fetch(detailRoute(part), options);
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    return result;
 }
-let hostsRefreshTimer = null;
+
 function switchTab(tabName) {
-    const root = document.querySelector('#transfer-detail');
+    const root = detailPage();
+    tabName = OLD_TABS[tabName] || tabName;
     if (!root || !root.querySelector(`.tab-link[data-tab="${tabName}"]`)) return;
-    root.querySelectorAll('.tab-link').forEach(link => link.classList.toggle('active', link.dataset.tab === tabName));
-    root.querySelectorAll('.tab-section').forEach(section => section.classList.toggle('active', section.id === tabName));
-    if (hostsRefreshTimer) { clearInterval(hostsRefreshTimer); hostsRefreshTimer = null; }
-if (tabName === 'hosts') {
-    hostsRefreshTimer = setInterval(() => {
-        if (!document.getElementById('hosts')?.classList.contains('active')) return;
-        loadedTransferTabs.delete(`${root.dataset.transferId}:hosts`);
-        loadTabData('hosts', root.dataset.transferId);
-    }, 5000);
-}
-if (!['details', 'control'].includes(tabName)) loadTabData(tabName, root.dataset.transferId);
-}
-async function loadTabData(tabName, transferId) {
-    const key = `${transferId}:${tabName}`;
-    if (loadedTransferTabs.has(key)) return;
-    const panel = document.getElementById(tabName);
-    if (!panel) return;
-    loadedTransferTabs.add(key);
-    try {
-        const response = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/${tabName}`);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
-        if (tabName === 'stats') updateStatsPanel(data);
-if (tabName === 'hosts') {
-    panel.replaceChildren();
-    const table = document.createElement('table');
-    table.className = 'list-table';
-    const header = table.createTHead().insertRow();
-    ['IP', 'Client', 'Down Speed', 'Up Speed', 'Progress %', 'Flags'].forEach(name => {
-        const th = document.createElement('th'); th.textContent = name; header.append(th);
+    root.querySelectorAll('.tab-link').forEach(link => {
+        const active = link.dataset.tab === tabName;
+        link.classList.toggle('active', active);
+        if (active) link.setAttribute('aria-current', 'true');
+        else link.removeAttribute('aria-current');
     });
-    const body = table.createTBody();
-    for (const peer of data) {
-        const row = body.insertRow();
-        [peer.ip, peer.client, formatSpeed(peer.download_rate),
-         formatSpeed(peer.upload_rate), `${(Number(peer.progress || 0) * 100).toFixed(1)}%`,
-         peer.flags].forEach(value => { const cell = row.insertCell(); cell.textContent = value ?? ''; });
-    }
-    if (!data.length) {
-        const row = body.insertRow(); const cell = row.insertCell();
-        cell.colSpan = 6; cell.textContent = 'No connected peers.';
-    }
-    panel.append(table);
+    root.querySelectorAll('.tab-section').forEach(section => section.classList.toggle('active', section.id === tabName));
+    clearInterval(detailRefreshTimer);
+    detailRefreshTimer = null;
+    // What changes by itself while it is shown
+    if (['files', 'peers'].includes(tabName)) detailRefreshTimer = setInterval(() => {
+        if (!document.hidden && ['running', 'seeding'].includes(detailHead().dataset.status)) loadTabData(tabName);
+    }, 5000);
+    if (tabName === 'overview') drawTrends();
+    else loadTabData(tabName);
 }
-if (tabName === 'scrape') {
-    panel.replaceChildren();
-    const grid = document.createElement('div'); grid.className = 'stats-grid';
-    for (const [label, value] of Object.entries({
-        Complete: data.complete, Downloaded: data.downloaded,
-        Incomplete: data.incomplete, Tracker: data.tracker_url || 'Unavailable'
-    })) {
-        const card = document.createElement('div'); card.className = 'stat-card';
-        const title = document.createElement('div'); title.className = 'stat-label';
-        title.textContent = label;
-        const display = document.createElement('div'); display.className = 'stat-value';
-        display.textContent = value ?? 0; card.append(title, display); grid.append(card);
-    }
-    panel.append(grid);
-}
-if (tabName === 'charts') {
-    const samples = Array.isArray(data) ? data : [];
-    const drawSeries = (id, fields, colors) => {
-        const canvas = document.getElementById(id), ctx = canvas?.getContext('2d');
-        if (!ctx) return;
-        const {width, height} = canvas;
-        ctx.clearRect(0, 0, width, height);
-        const max = Math.max(1, ...samples.flatMap(s => fields.map(f => Number(s[f]) || 0)));
-        fields.forEach((field, index) => {
-            ctx.beginPath(); ctx.strokeStyle = colors[index]; ctx.lineWidth = 2;
-            samples.forEach((sample, i) => {
-                const x = samples.length < 2 ? 0 : i * width / (samples.length - 1);
-                const y = height - (Number(sample[field]) || 0) * height / max;
-                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-            });
-            ctx.stroke();
-        });
-    };
-    drawSeries('speed-history-chart', ['download_rate', 'upload_rate'], ['#397bcc', '#3a9c78']);
-    drawSeries('peer-history-chart', ['seeds', 'peers'], ['#397bcc', '#3a9c78']);
-    const canvas = document.getElementById('ratio-chart');
-    const ctx = canvas?.getContext('2d');
-    if (ctx) {
-        const latest = samples.at(-1) || {};
-        const down = Math.max(0, Number(latest.downloaded_bytes) || 0);
-        const up = Math.max(0, Number(latest.uploaded_bytes) || 0);
-        const total = down + up;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        let start = -Math.PI / 2;
-        for (const [amount, color] of [[down, '#397bcc'], [up, '#3a9c78']]) {
-            const end = start + (total ? amount / total : 0.5) * Math.PI * 2;
-            ctx.beginPath(); ctx.moveTo(100, 90); ctx.arc(100, 90, 75, start, end);
-            ctx.closePath(); ctx.fillStyle = color; ctx.fill(); start = end;
+
+async function loadTabData(tabName) {
+    try {
+        if (tabName === 'files') {
+            updateFilesPanel((await detailRequest('files')).files || []);
+            loadChecksums();
         }
-    }
-}
-        if (tabName === 'checksums') updateChecksumsPanel(data.files || []);
-        if (tabName === 'files') updateFilesPanel(data.files || []);
-        if (tabName === 'log') updateLogPanel(data.lines || []);
-        if (tabName === 'settings') {
-            for (const name of ['max_download_rate', 'max_upload_rate', 'max_connections', 'seed_ratio_limit', 'completion_activity']) {
-                const input = document.getElementById(name.replaceAll('_', '-'));
-                if (input && data[name] !== undefined) input.value = data[name];
-            }
+        if (tabName === 'peers') {
+            const [peers, scrape] = await Promise.all([detailRequest('hosts'), detailRequest('scrape')]);
+            updatePeersPanel(peers, scrape);
+            drawTrends();
         }
+        if (tabName === 'log') updateLogPanel((await detailRequest('log')).lines || []);
+        if (tabName === 'settings') showSettings(await detailRequest('settings'));
     } catch (error) {
-        loadedTransferTabs.delete(key);
-        if (tabName !== 'settings') panel.textContent = `Unable to load ${tabName}: ${error.message}`;
-        else document.getElementById('settings-message').textContent = `Unable to load settings: ${error.message}`;
+        const place = { files: 'file-list', peers: 'peer-list', log: 'log' }[tabName];
+        if (place) document.getElementById(place).replaceChildren(emptyNote(`Could not load this: ${error.message}`));
+        else showToast(`Could not load the settings: ${error.message}`, 'error');
     }
 }
-function updateStatsPanel(stats) {
-    const panel = document.getElementById('stats'); panel.replaceChildren();
-    const percent = Math.max(0, Math.min(100, Number(stats.progress || 0) * 100));
-    const progress = document.createElement('div'); progress.className = 'progress-bar-container';
-    const fill = document.createElement('div'); fill.className = 'progress-bar-fill'; fill.style.width = `${percent}%`;
-    progress.append(fill); panel.append(progress);
-    const grid = document.createElement('div'); grid.className = 'stats-grid';
-    const values = { Progress: `${percent.toFixed(1)}%`, Download: formatSpeed(stats.download_rate),
-        Upload: formatSpeed(stats.upload_rate), Seeds: stats.num_seeds, Peers: stats.num_peers,
-        Downloaded: formatBytes(stats.downloaded_bytes), Uploaded: formatBytes(stats.uploaded_bytes),
-        Total: formatBytes(stats.total_bytes), ETA: formatETA(stats.eta_seconds) };
-    for (const [label, value] of Object.entries(values)) {
-        const card = document.createElement('div'); card.className = 'stat-card';
-        const title = document.createElement('div'); title.className = 'stat-label'; title.textContent = label;
-        const display = document.createElement('div'); display.className = 'stat-value'; display.textContent = value;
-        card.append(title, display); grid.append(card);
-    }
-    panel.append(grid);
+const emptyNote = (...content) => makeElement('p', { className: 'detail-empty' }, ...content);
+
+// The status changed while the page is open.
+async function detailStatusChanged() {
+    const problem = document.getElementById('detail-problem');
+    if (!problem) return;
+    try {
+        const transfer = await detailRequest('');
+        problem.querySelector('span').textContent = transfer.error_message || '';
+        problem.hidden = !transfer.error_message;
+    } catch (error) { console.warn('Reason unavailable', error); }
+    for (const name of ['files', 'peers', 'log']) if (showsTab(name)) loadTabData(name);
 }
+
+// --- Speed and peers over time
+const trendSamples = [];
+function addTrendSample(stats) {
+    const time = Date.now() / 1000, last = trendSamples.at(-1);
+    if (last?.live && time - last.timestamp < 2) return;
+    trendSamples.push({ timestamp: time, live: true, download_rate: Number(stats.download_rate) || 0,
+        upload_rate: Number(stats.upload_rate) || 0, seeds: Number(stats.num_seeds) || 0, peers: otherPeers(stats) });
+    if (trendSamples.length > 5000) trendSamples.splice(0, 1000);
+    drawTrends();
+}
+
+function drawTrends() {
+    if (!detailPage()) return;
+    const torrent = detailPage().dataset.torrent !== undefined;
+    if (showsTab('overview')) drawTrend(document.getElementById('speed-trend'), 'Speed',
+        [['download_rate', torrent ? 'Download' : 'Speed', 'down'], ...(torrent ? [['upload_rate', 'Upload', 'up']] : [])], formatSpeed, 1024);
+    if (showsTab('peers')) drawTrend(document.getElementById('peer-trend'), 'Connections',
+        [['seeds', 'Seeds', 'down'], ['peers', 'Peers', 'up']], String, 1);
+}
+
+function trendStep(max, unitSize) {
+    const unit = unitSize === 1 ? 10 ** Math.max(0, Math.floor(Math.log10(max)))
+        : unitSize ** Math.max(0, Math.floor(Math.log(max) / Math.log(unitSize)));
+    for (const step of [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500])
+        if (step * unit * 4 >= max) return Math.max(1, step * unit);
+    return unit * unitSize;
+}
+
+function drawTrend(holder, title, series, format, unitSize) {
+    if (!holder || holder.matches(':hover, :focus-within') && holder.querySelector('.trend-tip:not([hidden])')) return;
+    // Several values for one pixel would only be noise.
+    const every = Math.ceil(trendSamples.length / 300);
+    const samples = trendSamples.filter((_, index) => (trendSamples.length - 1 - index) % every === 0);
+    const make = makeElement, header = make('header', {}, make('h2', { textContent: title }));
+    if (series.length > 1) header.append(make('ul', {}, ...series.map(([, name, color]) =>
+        make('li', {}, make('i', { className: color }), name))));
+    if (samples.length < 2) {
+        const live = ['running', 'seeding'].includes(detailHead().dataset.status);
+        holder.replaceChildren(header, emptyNote(live ? 'The chart starts in a few seconds.' : 'Nothing was recorded for this transfer yet.'));
+        return;
+    }
+    const width = 600, height = 100;
+    const start = samples[0].timestamp, span = Math.max(1, samples.at(-1).timestamp - start);
+    const max = Math.max(unitSize, ...samples.flatMap(sample => series.map(([field]) => Number(sample[field]) || 0)));
+    const step = trendStep(max, unitSize), top = Math.ceil(max / step) * step;
+    const x = sample => (sample.timestamp - start) / span, y = value => 1 - (Number(value) || 0) / top;
+
+    const plot = make('div', { className: 'trend-plot', tabIndex: 0 });
+    plot.setAttribute('role', 'group');
+    plot.setAttribute('aria-label', `${title} over time. Use the left and right arrow keys to read the values.`);
+    for (let value = 0; value <= top; value += step) {
+        const line = make('div', { className: 'trend-line' }, make('span', { textContent: value ? format(value).replace('.0 ', ' ') : '0' }));
+        line.style.bottom = `${100 * value / top}%`;
+        plot.append(line);
+    }
+    const drawing = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    drawing.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    drawing.setAttribute('preserveAspectRatio', 'none');
+    drawing.setAttribute('aria-hidden', 'true');
+    for (const [field, , color] of series) {
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+        path.setAttribute('class', color);
+        path.setAttribute('points', samples.map(sample => `${(x(sample) * width).toFixed(1)},${(y(sample[field]) * height).toFixed(1)}`).join(' '));
+        drawing.append(path);
+    }
+    const when = (sample, seconds) => new Date(sample.timestamp * 1000).toLocaleString([], span > 86400
+        ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+        : { hour: '2-digit', minute: '2-digit', ...(seconds || span < 600 ? { second: '2-digit' } : {}) });
+    const marker = make('div', { className: 'trend-marker', hidden: true }), tip = make('div', { className: 'trend-tip', hidden: true });
+    tip.setAttribute('role', 'status');
+    plot.append(drawing, marker, tip);
+    let shown = -1;
+    const show = index => {
+        shown = index;
+        marker.hidden = tip.hidden = index < 0;
+        if (index < 0) return;
+        const sample = samples[index], left = x(sample) * plot.clientWidth;
+        marker.style.left = `${left}px`;
+        marker.replaceChildren(...series.map(([field, , color]) => {
+            const dot = make('i', { className: color });
+            dot.style.top = `${100 * y(sample[field])}%`;
+            return dot;
+        }));
+        tip.replaceChildren(make('p', { textContent: when(sample, true) }), ...series.map(([field, name, color]) =>
+            make('div', {}, make('i', { className: color }), make('strong', { textContent: format(Number(sample[field]) || 0) }), name)));
+        tip.style.left = `${left + 12 + tip.offsetWidth <= plot.clientWidth ? left + 12 : Math.max(0, left - tip.offsetWidth - 12)}px`;
+    };
+    const nearest = event => {
+        const box = plot.getBoundingClientRect(), at = (event.clientX - box.left) / box.width;
+        return samples.reduce((best, sample, index) => Math.abs(x(sample) - at) < Math.abs(x(samples[best]) - at) ? index : best, 0);
+    };
+    for (const type of ['pointermove', 'pointerdown']) plot.addEventListener(type, event => show(nearest(event)));
+    plot.addEventListener('pointerleave', () => show(-1));
+    plot.addEventListener('blur', () => show(-1));
+    plot.addEventListener('keydown', event => {
+        const last = samples.length - 1;
+        const target = { ArrowLeft: shown < 0 ? last : shown - 1, ArrowRight: shown < 0 ? last : shown + 1, Home: 0, End: last }[event.key];
+        if (event.key === 'Escape') show(-1);
+        if (target === undefined) return;
+        event.preventDefault();
+        show(Math.max(0, Math.min(last, target)));
+    });
+    const focused = holder.contains(document.activeElement);
+    holder.replaceChildren(header, plot, make('p', { className: 'trend-times' },
+        make('span', { textContent: when(samples[0]) }), make('span', { textContent: when(samples.at(-1)) })));
+    if (focused) plot.focus({ preventScroll: true });
+}
+
+function updatePeersPanel(peers, scrape) {
+    peers = peers.filter(peer => peer.client || Number(peer.progress) > 0);  // The others have not answered yet
+    const make = makeElement, tracker = document.getElementById('tracker'), list = document.getElementById('peer-list');
+    const complete = Number(scrape.complete) || 0, incomplete = Number(scrape.incomplete) || 0;
+    let host = '';  // Not the whole address, which can hold a personal key
+    try { host = new URL(scrape.tracker_url).hostname; } catch (_) { /* Torrents need none */ }
+    tracker.hidden = !host && !complete && !incomplete;
+    tracker.textContent = `${complete} ${complete === 1 ? 'seed' : 'seeds'} and ${incomplete} ${incomplete === 1 ? 'peer' : 'peers'} known`
+        + (host ? `, tracker ${host}` : '');
+    if (!peers.length) {
+        const live = ['running', 'seeding'].includes(detailHead().dataset.status);
+        list.replaceChildren(emptyNote(live ? 'Not connected to anybody at the moment.' : 'Connections show here while the torrent is running or seeding.'));
+        return;
+    }
+    const table = make('table', { className: 'list-table' });
+    table.createTHead().insertRow().append(make('th', { textContent: 'Address' }), make('th', { className: 'number', textContent: 'Has' }),
+        make('th', { className: 'number', textContent: 'Download' }), make('th', { className: 'number', textContent: 'Upload' }));
+    const body = table.createTBody();
+    const rate = value => Number(value) > 0 ? formatSpeed(value) : '–';
+    peers.sort((a, b) => (b.download_rate + b.upload_rate) - (a.download_rate + a.upload_rate));
+    for (const peer of peers) {
+        const has = `${(Number(peer.progress || 0) * 100).toFixed(0)}%`;
+        body.insertRow().append(
+            make('td', {}, make('div', { className: 'item-name' }, make('span', {}, peer.ip,
+                make('small', { textContent: peer.client }),
+                make('small', { className: 'narrow', textContent: `Has ${has}, ↓ ${rate(peer.download_rate)}, ↑ ${rate(peer.upload_rate)}` })))),
+            ...[has, rate(peer.download_rate), rate(peer.upload_rate)].map(textContent => make('td', { className: 'number', textContent })));
+    }
+    list.replaceChildren(make('div', { className: 'file-panel' }, table));
+}
+
 // The "more actions" menu of a file opens under its button, or above it where
 // there is no room.
 document.addEventListener('click', event => {
@@ -1009,11 +1095,33 @@ function fileIcon(name) {  // From file_icons.html
     return holder.content;
 }
 
+// Names without the folder that all files of a transfer are in
+function shortNames(files) {
+    const folder = String(files[0]?.name || '').split('/')[0] + '/';
+    return files.every(file => String(file.name).startsWith(folder)) ? file => file.name.slice(folder.length) : file => file.name;
+}
+
 function updateFilesPanel(files) {
     const make = makeElement, icon = fileIcon;
-    const panel = document.getElementById('files'); panel.replaceChildren();
-    if (!files.length) { panel.textContent = 'No file details available.'; return; }
-    const { transferId, torrent } = document.getElementById('transfer-detail').dataset;
+    const panel = document.getElementById('file-list');
+    const { transferId, torrent } = detailPage().dataset;
+    if (!files.length) {
+        const { status, folder } = detailHead().dataset;
+        const open = make('a', { href: folder, textContent: 'Open the folder' });
+        panel.replaceChildren(['completed', 'seeding'].includes(status) ? emptyNote('The files are on the Files page. ', open)
+            : emptyNote(torrent !== undefined && status !== 'failed' ? 'The file list shows as soon as another peer has sent it.' : 'There is no list of files for this download.'));
+        return;
+    }
+    const shown = shortNames(files), percentOf = file => `${(Number(file.progress || 0) * 100).toFixed(1)}%`;
+    // Only the numbers change while it runs, and a menu or a choice may be open.
+    const known = panel.querySelectorAll('tbody tr');
+    if (known.length && known.length === files.length && files.every((file, index) => known[index].dataset.name === file.name)) {
+        files.forEach((file, index) => {
+            known[index].querySelector('.file-progress').textContent = percentOf(file);
+            known[index].querySelector('.narrow').textContent = `${formatBytes(file.size)}, ${percentOf(file)}`;
+        });
+        return;
+    }
     const withPriority = torrent !== undefined;  // Other downloads have no choice of files
     async function post(route, payload) {
         const response = await fetch(route, {
@@ -1036,11 +1144,12 @@ function updateFilesPanel(files) {
 
     files.forEach((file, index) => {
         const name = String(file.name || ''), row = body.insertRow();
-        const size = formatBytes(file.size), progress = `${(Number(file.progress || 0) * 100).toFixed(1)}%`;
+        const size = formatBytes(file.size), progress = percentOf(file);
+        row.dataset.name = name;
         row.append(
             make('td', {}, make('div', { className: 'item-name' }, icon(fileKind(name)),
-                make('span', {}, name, make('small', { className: 'narrow', textContent: `${size} · ${progress}` })))),
-            make('td', { className: 'number', textContent: size }), make('td', { className: 'number', textContent: progress }));
+                make('span', { title: name }, shown(file), make('small', { className: 'narrow', textContent: `${size}, ${progress}` })))),
+            make('td', { className: 'number', textContent: size }), make('td', { className: 'number file-progress', textContent: progress }));
 
         if (withPriority) {
             const select = make('select');
@@ -1090,6 +1199,7 @@ function updateFilesPanel(files) {
             try {
                 await post('/api/files/delete', { path: name, transfer: transferId });
                 row.remove();
+                loadChecksums();
                 showToast(`Deleted “${name}”`, 'success');
             } catch (error) { showToast(`Could not delete it: ${error.message}`, 'error'); }
         }, ' danger');
@@ -1102,66 +1212,126 @@ function updateFilesPanel(files) {
         more.setAttribute('aria-haspopup', 'true');
         row.append(make('td', { className: 'item-buttons' }, download, more, menu));
     });
-    panel.append(make('div', { className: 'file-panel' }, table));
+    panel.replaceChildren(make('div', { className: 'file-panel' }, table));
 }
+// --- Checksums: large files take minutes, so the server works in the background
+let checksumTimer = null;
+function checksumsPossible() { return ['completed', 'seeding'].includes(detailHead().dataset.status); }
+async function loadChecksums(start = false) {
+    const section = document.getElementById('checksums');
+    section.hidden = !checksumsPossible();
+    if (section.hidden) return;
+    clearTimeout(checksumTimer);
+    try {
+        const { files } = await detailRequest('checksums', start ? { method: 'POST', headers: { 'X-FS-CSRF': getCsrfToken() } } : undefined);
+        updateChecksumsPanel(files);
+        if (files.some(file => ['waiting', 'working'].includes(file.state)))
+            checksumTimer = setTimeout(() => { if (showsTab('files')) loadChecksums(); }, 1500);
+    } catch (error) {
+        document.getElementById('checksum-list').replaceChildren(emptyNote(`Could not load the checksums: ${error.message}`));
+    }
+}
+
 function updateChecksumsPanel(files) {
-    const panel = document.getElementById('checksums'); panel.replaceChildren();
-    if (!files.length) { panel.textContent = 'No completed output files available.'; return; }
-    const make = makeElement;
-    const table = make('table', { className: 'list-table' });
-    table.createTHead().insertRow().append(make('th', { textContent: 'Name' }), make('th', { textContent: 'Checksums' }));
-    const body = table.createTBody();
+    const make = makeElement, list = document.getElementById('checksum-list'), start = document.getElementById('start-checksums');
+    const busy = files.some(file => ['waiting', 'working'].includes(file.state));
+    const open = files.filter(file => ['none', 'failed'].includes(file.state));
+    start.hidden = !busy && !open.length;
+    start.disabled = busy;
+    start.textContent = busy ? 'Calculating…' : open.some(file => file.state === 'failed') ? 'Try again' : 'Calculate checksums';
+    if (!files.length) { list.replaceChildren(emptyNote('The files of this transfer are not there any more.')); return; }
+    if (files.every(file => file.state === 'none')) { list.replaceChildren(); return; }
+    const note = file => ({
+        none: 'Not calculated yet', waiting: 'Waiting for its turn', missing: 'Not on the server: skipped, moved or deleted',
+        failed: 'Could not be read', working: `Reading the file, ${file.size ? Math.floor(100 * file.read / file.size) : 0}%`
+    }[file.state]);
+    const table = make('table', { className: 'list-table' }), body = table.createTBody(), shown = shortNames(files);
     for (const file of files) {
-        const list = make('dl', { className: 'checksum' });
-        for (const [key, label] of [['md5', 'MD5'], ['sha1', 'SHA1'], ['sha256', 'SHA256']]) {
+        const sums = make('dl', { className: 'checksum' });
+        for (const [key, label] of file.state === 'done' ? [['md5', 'MD5'], ['sha1', 'SHA1'], ['sha256', 'SHA256']] : []) {
             const copy = make('button', { type: 'button', className: 'icon-button', title: 'Copy' }, fileIcon('copy'));
             copy.setAttribute('aria-label', `Copy ${label} of ${file.name}`);
-            copy.addEventListener('click', async () => {
-                try { await navigator.clipboard.writeText(file[key]); showToast(`${label} copied`, 'success'); }
-                catch (_) { showToast('Could not copy it. Select the text instead.', 'error'); }
-            });
-            list.append(make('dt', { textContent: label }), make('dd', {}, make('code', { textContent: file[key] })), copy);
+            copy.dataset.copy = file[key];
+            sums.append(make('dt', { textContent: label }), make('dd', {}, make('code', { textContent: file[key] })), copy);
         }
-        body.insertRow().append(
-            make('td', {}, make('div', { className: 'item-name' }, fileIcon(fileKind(file.name)),
-                make('span', {}, file.name, make('small', { textContent: formatBytes(file.size) })))),
-            make('td', {}, list));
+        body.insertRow().append(make('td', {}, make('div', { className: 'item-name' }, fileIcon(fileKind(file.name)),
+            make('span', { title: file.name }, shown(file), make('small', { textContent: note(file) || formatBytes(file.size) }))), sums));
     }
-    panel.append(make('div', { className: 'file-panel' }, table));
+    list.replaceChildren(make('div', { className: 'file-panel' }, table));
 }
-function updateLogPanel(lines) {
-    const panel = document.getElementById('log'); panel.replaceChildren();
-    const pre = document.createElement('pre');
-    pre.textContent = lines.length ? lines.join('\n') : 'No log entries recorded.';
-    panel.append(pre);
-}
-async function saveSettings(transferId) {
-    const payload = {};
-    for (const name of ['max_download_rate', 'max_upload_rate', 'max_connections', 'seed_ratio_limit'])
-        payload[name] = Number(document.getElementById(name.replaceAll('_', '-')).value);
-    payload.completion_activity = document.getElementById('completion-activity').value;
-    const message = document.getElementById('settings-message');
-    try {
-        const response = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/settings`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-FS-CSRF': getCsrfToken() },
-            body: JSON.stringify(payload)
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        message.textContent = 'Settings saved.';
-    } catch (error) { message.textContent = `Unable to save settings: ${error.message}`; }
-}
-document.addEventListener('DOMContentLoaded', () => {
-    const root = document.getElementById('transfer-detail');
-    if (!root) return;
-    root.querySelectorAll('.tab-link').forEach(link => link.addEventListener('click', event => {
-        event.preventDefault(); switchTab(link.dataset.tab);
-    }));
-    document.getElementById('transfer-settings')?.addEventListener('submit', event => {
-        event.preventDefault(); saveSettings(root.dataset.transferId);
-    });
-    if (location.hash) switchTab(location.hash.slice(1));
+
+document.addEventListener('click', async event => {
+    const button = event.target.closest('[data-copy]');
+    if (!button) return;
+    try { await navigator.clipboard.writeText(button.dataset.copy); showToast('Copied', 'success'); }
+    catch (_) { showToast('Could not copy it. Select the text instead.', 'error'); }
 });
 
+const LOG_WORDS = { 'transfer.started': 'Started', 'transfer.completed': 'Download complete' };
+function updateLogPanel(lines) {
+    const make = makeElement, panel = document.getElementById('log');
+    if (!lines.length) { panel.replaceChildren(emptyNote('Nothing has happened yet.')); return; }
+    const list = make('ol', { className: 'detail-log' });
+    for (const line of lines.toReversed()) {  // The newest first
+        const [, time, text] = /^(\S+Z) (.*)$/.exec(line) || [null, '', line];
+        const date = new Date(time);
+        list.append(make('li', {}, make('time', { dateTime: time, textContent: Number.isNaN(date.getTime()) ? '' : date.toLocaleString() }),
+            make('span', { textContent: LOG_WORDS[text] || text })));
+    }
+    panel.replaceChildren(list);
+}
+
+// Settings that this kind of transfer does not have keep their values.
+let savedSettings = null;
+const SETTING_FIELDS = ['max_download_rate', 'max_upload_rate', 'max_connections', 'seed_ratio_limit', 'completion_activity'];
+const settingInput = name => document.getElementById(name.replaceAll('_', '-'));
+function showSettings(settings) {
+    savedSettings = settings;
+    for (const name of SETTING_FIELDS) {
+        const input = settingInput(name);
+        if (input) input.value = name.endsWith('_rate') ? +(settings[name] / 1024).toFixed(3) : settings[name];
+    }
+    document.querySelector('#transfer-settings [type=submit]').disabled = false;
+}
+async function saveSettings() {
+    const settings = { ...savedSettings }, button = document.querySelector('#transfer-settings [type=submit]');
+    for (const name of SETTING_FIELDS) {
+        const input = settingInput(name);
+        if (input) settings[name] = name === 'completion_activity' ? input.value
+            : name.endsWith('_rate') ? Math.round(Number(input.value) * 1024) : Number(input.value);
+    }
+    button.disabled = true;
+    try {
+        savedSettings = await detailRequest('settings', {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-FS-CSRF': getCsrfToken() }, body: JSON.stringify(settings)
+        });
+        showToast('Settings saved', 'success');
+    } catch (error) { showToast(`Could not save the settings: ${error.message}`, 'error'); }
+    finally { button.disabled = false; }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const root = detailPage();
+    if (!root) return;
+    const head = detailHead(), stats = JSON.parse(document.getElementById('initial-detail-stats').textContent);
+    if (stats.state) updateDashboardStats(root.dataset.transferId, stats);
+    renderTransferLead(head);
+    renderTransferActions(head);
+    root.querySelectorAll('.tab-link').forEach(link => link.addEventListener('click', event => {
+        event.preventDefault();
+        history.replaceState(null, '', '#' + link.dataset.tab);
+        switchTab(link.dataset.tab);
+    }));
+    addEventListener('hashchange', () => switchTab(location.hash.slice(1)));
+    document.getElementById('transfer-settings').addEventListener('submit', event => { event.preventDefault(); saveSettings(); });
+    document.getElementById('start-checksums').addEventListener('click', () => loadChecksums(true));
+    detailRequest('timeline').then(samples => { trendSamples.unshift(...samples.map(sample => ({ ...sample, peers: Math.max(0, sample.peers - sample.seeds) }))); drawTrends(); })
+        .catch(error => console.warn('Earlier speeds unavailable', error));
+    switchTab(location.hash.slice(1) || 'overview');
+    setInterval(() => {
+        if (!document.hidden && ['running', 'seeding'].includes(head.dataset.status)) refreshDashboardStats(root.dataset.transferId);
+    }, 5000);
+});
 
 // Which transfers are shown, until the browser tab is closed.
 const filterKey = 'tf-transfer-filter';
@@ -1197,7 +1367,8 @@ function configureDashboardRefresh() {
     dashboardRefreshTimer = null;
     if (enabled && document.getElementById('dashboard-transfers')) {
         dashboardRefreshTimer = setInterval(() => {
-            document.querySelectorAll('#dashboard-transfers tbody tr[data-transfer-id]')
+            // The others have no statistics, or none that change
+            document.querySelectorAll('#dashboard-transfers :is([data-status=running], [data-status=seeding])')
                 .forEach(row => refreshDashboardStats(row.dataset.transferId));
         }, 10000);
     }
@@ -1275,8 +1446,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function updateDashboardStats(transferId, stats) {
-    const row = Array.from(document.querySelectorAll('#dashboard-transfers tbody tr'))
-        .find(row => row.dataset.transferId === String(transferId));
+    const row = transferRow(transferId);
     if (!row || !stats) return;
     if (row.dataset.status === 'completed' && stats.state !== 'seeding')
         stats = { ...stats, progress: 1, downloaded_bytes: stats.total_bytes, download_rate: 0, upload_rate: 0 };
@@ -1296,20 +1466,20 @@ function updateDashboardStats(transferId, stats) {
     const uploaded = Number(stats.uploaded_bytes) || 0;
     row.querySelector('.shared-text').textContent = !uploaded ? ''
         : `Uploaded ${formatBytes(uploaded)}${total > 0 ? ` (ratio ${(uploaded / total).toFixed(2)})` : ''}`;
-    const seeds = Number(stats.num_seeds) || 0, peers = Number(stats.num_peers) || 0;
-    row.querySelector('.peer-cell').textContent = seeds || peers
+    const seeds = Number(stats.num_seeds) || 0, peers = transferKind(row) === 'Torrent' ? otherPeers(stats) : Number(stats.num_peers) || 0;
+    row.querySelector('.peer-cell').textContent = status !== 'completed' && (seeds || peers)
         ? `${seeds} ${seeds === 1 ? 'seed' : 'seeds'}, ${peers} ${peers === 1 ? 'peer' : 'peers'}` : '';
     renderTransferLead(row);
     updateTransferTotals();
+    if (row.matches('.detail-head') && ['running', 'seeding'].includes(row.dataset.status)) addTrendSample(stats);
 }
 
 async function refreshDashboardStats(transferId) {
-    if (!document.getElementById('dashboard-transfers')) return;
+    if (!transferRow(transferId)) return;
     try {
         const response = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/stats`);
         // Seeding ended by itself, such as at its ratio
-        if (response.status === 404 && Array.from(document.querySelectorAll('#dashboard-transfers .transfer-row[data-status="seeding"]'))
-            .some(row => row.dataset.transferId === String(transferId))) updateTransferRow(transferId, 'completed');
+        if (response.status === 404 && transferRow(transferId)?.dataset.status === 'seeding') updateTransferRow(transferId, 'completed');
         if (!response.ok) return;
         updateDashboardStats(transferId, await response.json());
         window.lastDashboardRefresh = new Date().toLocaleTimeString();
@@ -1406,14 +1576,14 @@ function askDelete(title, name = '') {
 }
 
 async function deleteTransfer(id) {
-    const row = Array.from(document.querySelectorAll('tr[data-transfer-id]')).find(item => item.dataset.transferId === String(id));
-    const choice = await askDelete('Delete this transfer?', row?.querySelector('.transfer-name a').title);
+    const row = transferRow(id);
+    const choice = await askDelete('Delete this transfer?', (row?.querySelector('.transfer-name a') || row?.querySelector('.transfer-name'))?.title);
     if (!choice) return;
     try {
         const response = await fetch(`/api/transfers/${encodeURIComponent(id)}/delete?keep_data=${choice === 'keep'}`,
             { method: 'POST', headers: { 'X-FS-CSRF': getCsrfToken() } });
         if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `HTTP ${response.status}`);
-        if (row) location.reload();
+        if (document.getElementById('dashboard-transfers')) location.reload();
         else location.href = '/';
     } catch (error) { showToast(`Could not delete it: ${error.message}`, 'error'); }
 }
@@ -1444,12 +1614,6 @@ document.addEventListener('DOMContentLoaded', () => {
         if (event.transfer_id != null) {
             if (event.type === 'ProgressUpdated') refreshDashboardStats(event.transfer_id);
             else updateTransferRow(event.transfer_id, STATUS_AFTER_EVENT[event.type] || event.type);
-            const detail = document.getElementById('transfer-detail');
-            if (detail && detail.dataset.transferId === String(event.transfer_id) &&
-                document.getElementById('hosts')?.classList.contains('active')) {
-                loadedTransferTabs.delete(`${detail.dataset.transferId}:hosts`);
-                loadTabData('hosts', detail.dataset.transferId);
-            }
         }
     });
     stream.connect();

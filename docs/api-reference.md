@@ -67,7 +67,8 @@ curl -k -b cookies.txt -H "X-FS-CSRF: $token" -H 'Content-Type: application/json
 | GET | `/api/transfers/{1}/metadata` | `{1} (path)` | Binary/file | Session | `transfer_controller::download_metadata` |
 | GET | `/api/transfers/stats` | None | JSON | Session | `transfer_controller::all_transfer_stats` |
 | GET | `/api/transfers/{1}/stats` | `{1} (path)` | JSON | Session | `transfer_controller::get_transfer_stats` |
-| GET | `/api/transfers/{1}/checksums` | `{1} (path)` | JSON | Session | `transfer_controller::get_checksums` |
+| GET | `/api/transfers/{1}/checksums` | `{1} (path)` | JSON: per file `state` (`none`, `waiting`, `working`, `done`, `missing`, `failed`) and the sums that are known | Session | `transfer_controller::get_checksums` |
+| POST | `/api/transfers/{1}/checksums` | `{1} (path)` | Same; calculates the missing ones in the background | Session, CSRF | `transfer_controller::start_checksums` |
 | GET | `/api/transfers/{1}/files` | `{1} (path)` | JSON | Session | `transfer_controller::get_transfer_files` |
 | GET | `/api/transfers/{1}/hosts` | `{1} (path)` | JSON | Session | `transfer_controller::get_transfer_hosts` |
 | GET | `/api/transfers/{1}/scrape` | `{1} (path)` | JSON | Session | `transfer_controller::get_transfer_scrape` |

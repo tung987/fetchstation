@@ -30,7 +30,7 @@ and Usenet needs an account with a provider. See all [known limits](docs/status.
 ### Web interface
 - Live transfer list with readable titles, time left and speed; filter it by downloading, paused or
   seeding, sort it, or drag it into your own order.
-- A page for each transfer: files with priorities, checksums, peers, speed charts, log and settings.
+- A page for each transfer: live status and speed chart, files with priorities and checksums, peers, settings and log.
 - Copy, move, rename and delete files and folders in the browser.
 - Video and music player in the Files page, with subtitles.
 - File browser with download, streaming, move, rename, extract and checksums.

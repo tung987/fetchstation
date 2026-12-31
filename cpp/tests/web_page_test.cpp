@@ -272,28 +272,30 @@ TEST(TemplateEngine, AdminTemplateShowsUsers)
     EXPECT_NE(html.find("1.5 GB of 50 GB"), std::string::npos);
 }
 
-TEST(TemplateEngine, TransferDetailHasNineTabsAndServerRenderedDetails)
+TEST(TemplateEngine, TransferDetailShowsStatusAndPartsOfOneTransfer)
 {
+    TemplateEngine::TransferDetails details{"Night Train (2021)", {"1080p"}, "Torrent", "2026-01-01T12:00Z", "2026-01-01 12:00", "Movies"};
     const std::string html = TemplateEngine::transfer_detail_template(
-        "transfer-123", "https://example.com/file", "/downloads", "Running",
-        "alice", "csrf-token", "2026-01-01 12:00 UTC", "alice");
+        "transfer-123", "Night.Train.2021.1080p", "magnet:?xt=urn:btih:abc&dn=Night", "Running", details,
+        "alice", "csrf-token", "", "/dir?path=Movies", R"({"state":"downloading"})");
 
-    for (const char* tab : {"details", "files", "stats", "hosts", "scrape", "charts", "log", "settings", "control"})
+    for (const char* tab : {"overview", "files", "peers", "settings", "log"})
     {
         EXPECT_NE(html.find(std::string("data-tab=\"") + tab + "\""), std::string::npos) << tab;
         EXPECT_NE(html.find(std::string("id=\"") + tab + "\" class=\"tab-section"), std::string::npos) << tab;
     }
-    EXPECT_NE(html.find("data-transfer-id=\"transfer-123\""), std::string::npos);
-for (const char* chart : {"ratio-chart", "speed-history-chart", "peer-history-chart"})
-    EXPECT_NE(html.find(chart), std::string::npos) << chart;
-    EXPECT_NE(html.find("https://example.com/file"), std::string::npos);
-    EXPECT_NE(html.find("2026-01-01 12:00 UTC"), std::string::npos);
-    EXPECT_NE(html.find("<td>alice</td>"), std::string::npos);
-    EXPECT_NE(html.find("id=\"transfer-settings\""), std::string::npos);
-    EXPECT_NE(html.find("max-download-rate"), std::string::npos);
-    EXPECT_NE(html.find("max-upload-rate"), std::string::npos);
-    EXPECT_NE(html.find("max-connections"), std::string::npos);
-    EXPECT_NE(html.find("completion-activity"), std::string::npos);
+    for (const char* text : {"data-transfer-id=\"transfer-123\"", "data-status=\"running\"", "title=\"Night.Train.2021.1080p\">Night Train (2021)</h1>",
+                             "<span>1080p</span>", "href=\"/dir?path=Movies\">Movies</a>", "magnet:?xt=urn:btih:abc&amp;dn=Night",
+                             "2026-01-01 12:00", "{\"state\":\"downloading\"}", "id=\"transfer-settings\"", "max-download-rate",
+                             "max-upload-rate", "max-connections", "seed-ratio-limit", "completion-activity"})
+        EXPECT_NE(html.find(text), std::string::npos) << text;
+
+    // Other downloads have no peers, and only one limit
+    details.kind = "Direct download";
+    const std::string web = TemplateEngine::transfer_detail_template("id", "a.zip", "https://example.com/a.zip", "Completed", details);
+    for (const char* text : {"data-tab=\"peers\"", "max-upload-rate", "max-connections", "seed-ratio-limit", "stop_seeding"})
+        EXPECT_EQ(web.find(text), std::string::npos) << text;
+    EXPECT_NE(web.find("max-download-rate"), std::string::npos);
 }
 
 TEST(StaticAssets, TransferTabsHaveStylesAndLazyLoadingFunctions)
@@ -303,19 +305,15 @@ TEST(StaticAssets, TransferTabsHaveStylesAndLazyLoadingFunctions)
     const auto js = server.serve_sse_client();
     for (const char* selector : {".tab-nav", ".tab-link.active", ".tab-section.active",
                                  ".progress-bar-container", ".progress-bar-fill",
-                                 ".stats-grid", ".stat-card", ".settings-form", ".control-actions",
-".chart-container", ".pie-chart", ".line-chart"})
+                                 ".stats-grid", ".stat-card", ".settings-form",
+                                 ".detail-head", ".trend-plot", ".checksums"})
         EXPECT_NE(css.find(selector), std::string::npos) << selector;
     for (const char* function : {"function switchTab(", "function loadTabData(",
                                   "function formatBytes(", "function formatSpeed(",
-                                  "function formatETA(", "function updateStatsPanel(",
+                                  "function drawTrend(", "function updatePeersPanel(",
                                   "function updateFilesPanel(", "function updateLogPanel(",
                                   "function saveSettings("})
         EXPECT_NE(js.find(function), std::string::npos) << function;
-    for (const char* feature : {"tabName === 'hosts'", "tabName === 'scrape'",
-                                "tabName === 'charts'", "hostsRefreshTimer",
-                                "speed-history-chart", "peer-history-chart", "ratio-chart"})
-        EXPECT_NE(js.find(feature), std::string::npos) << feature;
 }
 
 TEST(StaticAssets, CssContainsDesignSystem)
@@ -472,13 +470,13 @@ TEST(TemplateEngine, MetadataDownloadOnlyForBitTorrentSources)
     for (const std::string link : {"magnet:?xt=urn:btih:abc", "/tmp/example.torrent"})
     {
         const auto html = TemplateEngine::transfer_detail_template(
-            "torrent-1", "Example", "/downloads", "Queued", "", "", "", "", "", "", link);
+            "torrent-1", "Example", link, "Queued");
         EXPECT_NE(html.find("data-torrent"), std::string::npos) << "its files have priorities";
         // Only an uploaded file can be given back.
         EXPECT_EQ(html.find("/api/transfers/torrent-1/metadata") != std::string::npos, link.starts_with("/")) << link;
     }
     const auto html = TemplateEngine::transfer_detail_template(
-        "http-1", "https://example.org/file.zip", "/downloads", "Queued");
+        "http-1", "file.zip", "https://example.org/file.zip", "Queued");
     EXPECT_EQ(html.find("/metadata"), std::string::npos);
     EXPECT_EQ(html.find("data-torrent"), std::string::npos);
 }
@@ -566,8 +564,8 @@ TEST(AdminProcesses, ListsOnlyConfiguredProcessesFromMockProc)
 TEST(TemplateEngine, DetailPageExplainsFailures)
 {
     using tf::infrastructure::web::TemplateEngine;
-    EXPECT_NE(TemplateEngine::transfer_detail_template("id", "a", "/d", "Failed", "u", "", "", "u", "disk <full>").find("disk &lt;full&gt;"), std::string::npos);
-    EXPECT_EQ(TemplateEngine::transfer_detail_template("id", "a", "/d", "Running").find("Reason"), std::string::npos);
+    EXPECT_NE(TemplateEngine::transfer_detail_template("id", "a", "https://a", "Failed", {}, "u", "", "disk <full>").find("disk &lt;full&gt;"), std::string::npos);
+    EXPECT_NE(TemplateEngine::transfer_detail_template("id", "a", "https://a", "Running").find("id=\"detail-problem\" hidden"), std::string::npos);
 }
 
 TEST(TemplateEngine, AdminPageShowsWhichProtocolsAreEnabled)

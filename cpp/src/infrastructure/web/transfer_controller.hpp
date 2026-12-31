@@ -38,6 +38,7 @@ public:
     ADD_METHOD_TO(TransferController::all_transfer_stats, "/api/transfers/stats", drogon::Get);
     ADD_METHOD_TO(TransferController::get_transfer_stats, "/api/transfers/{1}/stats", drogon::Get);
     ADD_METHOD_TO(TransferController::get_checksums, "/api/transfers/{1}/checksums", drogon::Get);
+    ADD_METHOD_TO(TransferController::start_checksums, "/api/transfers/{1}/checksums", drogon::Post);
     ADD_METHOD_TO(TransferController::get_transfer_files, "/api/transfers/{1}/files", drogon::Get);
 ADD_METHOD_TO(TransferController::get_transfer_hosts, "/api/transfers/{1}/hosts", drogon::Get);
 ADD_METHOD_TO(TransferController::get_transfer_scrape, "/api/transfers/{1}/scrape", drogon::Get);
@@ -211,16 +212,31 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
         callback(SharedControllerBase::create_json_response(body));
     }
 
+    // What is known of the checksums. A POST calculates those that are not.
     void get_checksums(const drogon::HttpRequestPtr& request,
                        std::function<void(const drogon::HttpResponsePtr&)>&& callback,
                        std::string id)
+    {
+        checksums(request, callback, id, false);
+    }
+
+    void start_checksums(const drogon::HttpRequestPtr& request,
+                         std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+                         std::string id)
+    {
+        checksums(request, callback, id, true);
+    }
+
+    void checksums(const drogon::HttpRequestPtr& request,
+                   const std::function<void(const drogon::HttpResponsePtr&)>& callback,
+                   const std::string& id, bool start)
     {
         if (!authorize_detail_request(request, id, callback)) return;
         Json::Value body;
         body["files"] = Json::Value(Json::arrayValue);
         const auto transfer = transfer_service_.find_by_id(id, SharedControllerBase::get_user_id(request));
         if (transfer->status != tf::domain::TransferStatus::Completed) {
-            body["error"] = "Checksums are available only for completed transfers";
+            body["error"] = "Checksums are available once the download is complete.";
             callback(SharedControllerBase::create_json_response(body, drogon::k409Conflict));
             return;
         }
@@ -230,46 +246,59 @@ void get_transfer_files(const drogon::HttpRequestPtr& request,
             return;
         }
         try {
-            const std::filesystem::path destination(transfer->destination);
-            const std::filesystem::path output(transfer->output_path);
-            std::vector<std::pair<std::filesystem::path, std::string>> files;
-            if (!output.empty()) {
-                if (std::filesystem::is_directory(std::filesystem::symlink_status(output)))
-                {
-                    for (const auto& entry : std::filesystem::recursive_directory_iterator(output))
-                        if (std::filesystem::is_regular_file(entry.symlink_status()))
-                            files.emplace_back(entry.path(), entry.path().lexically_relative(output).string());
-                }
-                else files.emplace_back(output, output.filename().string());
-            } else if (std::filesystem::is_regular_file(destination)) {
-                files.emplace_back(destination, destination.filename().string());
-            } else if (std::filesystem::is_directory(destination) && scheduler_) {
-                const auto base = std::filesystem::weakly_canonical(destination);
-                for (const auto& file : scheduler_->get_files(id)) {
-                    const auto path = std::filesystem::weakly_canonical(base / file.name);
-                    const auto relative = path.lexically_relative(base);
-                    if (relative.empty() || relative.is_absolute() ||
-                        *relative.begin() == "..")
-                        throw std::runtime_error("Invalid transfer file path");
-                    files.emplace_back(path, file.name);
-                }
-            }
+            const auto files = completed_files(*transfer);
+            if (start)
+                for (const auto& [path, name] : files) checksum_service_->request(id, path, name);
             for (const auto& [path, name] : files) {
-                const auto result = checksum_service_->get(id, path, name);
+                const auto result = checksum_service_->state(id, path, name);
                 Json::Value item;
-                item["name"] = result.name;
-                item["size"] = Json::Int64(result.size);
-                item["md5"] = result.md5;
-                item["sha1"] = result.sha1;
-                item["sha256"] = result.sha256;
+                item["name"] = name;
+                item["state"] = result.state;
+                item["size"] = Json::Int64(result.checksum.size);
+                if (result.state == "working") item["read"] = Json::Int64(result.read);
+                if (result.state == "done") {
+                    item["md5"] = result.checksum.md5;
+                    item["sha1"] = result.checksum.sha1;
+                    item["sha256"] = result.checksum.sha256;
+                }
                 body["files"].append(item);
             }
         } catch (const std::exception& error) {
+            body["files"] = Json::Value(Json::arrayValue);
             body["error"] = error.what();
             callback(SharedControllerBase::create_json_response(body, drogon::k409Conflict));
             return;
         }
         callback(SharedControllerBase::create_json_response(body));
+    }
+
+    // The files of a completed transfer with their names, also those that are gone
+    std::vector<std::pair<std::filesystem::path, std::string>> completed_files(const tf::domain::Transfer& transfer)
+    {
+        const std::filesystem::path destination(transfer.destination);
+        const std::filesystem::path output(transfer.output_path);
+        std::vector<std::pair<std::filesystem::path, std::string>> files;
+        if (!output.empty()) {
+            if (std::filesystem::is_directory(std::filesystem::symlink_status(output)))
+            {
+                for (const auto& entry : std::filesystem::recursive_directory_iterator(output))
+                    if (std::filesystem::is_regular_file(entry.symlink_status()))
+                        files.emplace_back(entry.path(), entry.path().lexically_relative(output).string());
+            }
+            else files.emplace_back(output, output.filename().string());
+        } else if (std::filesystem::is_regular_file(destination)) {
+            files.emplace_back(destination, destination.filename().string());
+        } else if (std::filesystem::is_directory(destination) && scheduler_) {
+            const auto base = std::filesystem::weakly_canonical(destination);
+            for (const auto& file : scheduler_->get_files(transfer.id)) {
+                const auto path = std::filesystem::weakly_canonical(base / file.name);
+                const auto relative = path.lexically_relative(base);
+                if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+                    throw std::runtime_error("Invalid transfer file path");
+                files.emplace_back(path, file.name);
+            }
+        }
+        return files;
     }
 
     void get_transfer_log(const drogon::HttpRequestPtr& request,

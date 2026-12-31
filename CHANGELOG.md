@@ -2,6 +2,25 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.15.0
+
+### Changed
+
+- The page of a transfer looks and works like the transfer list: time left, progress, speed and the action
+  buttons are at the top and stay up to date. Five tabs replace ten: Overview, Files, Peers, Settings and Log.
+  Earlier addresses, such as `#hosts`, still work.
+- Speed limits of a transfer are in KB/s, as in the settings, instead of bytes per second.
+- Checksums are calculated in the background when you ask for them, and show their progress.
+  `GET /api/transfers/{id}/checksums` only tells what is known; a `POST` starts the calculation.
+
+### Fixed
+
+- Checksums failed for all files if one was skipped, moved or deleted, and large files kept the page loading
+  and the server busy.
+- Torrents from magnet links stood still for up to a minute after their file list arrived.
+- The peers of a torrent no longer include its seeds a second time.
+- The transfer list no longer asks for the statistics of finished downloads every ten seconds.
+
 ## 2.14.0
 
 ### Added

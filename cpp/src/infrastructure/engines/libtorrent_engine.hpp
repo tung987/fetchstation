@@ -57,6 +57,9 @@ public:
                          libtorrent::alert_category::status | libtorrent::alert_category::storage |
                          libtorrent::alert_category::error);
         settings.set_int(libtorrent::settings_pack::connections_limit, 500);
+        // A magnet link is held for a moment when its file list arrives, which ends all
+        // connections. With the usual 60 seconds, it then stands still for a minute.
+        settings.set_int(libtorrent::settings_pack::min_reconnect_time, 10);
         apply_network(settings, network_);  // From the start, so that nothing leaves another way
         session_ = std::make_unique<libtorrent::session>(std::move(settings));
         if (!state_directory_.empty())
